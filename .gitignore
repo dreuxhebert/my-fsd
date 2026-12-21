@@ -6,6 +6,7 @@ venv/
 # Driving data and pictures (gigabytes, stays on my PC)
 data/
 old/
+videos/
 
 # Trained networks (too big for GitHub)
 models/
