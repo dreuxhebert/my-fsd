@@ -20,8 +20,8 @@ import time
 from collections import deque
 import carla
 import numpy as np
-from coach_view import TownView, box_corners
-from traffic import find_lead, red_light_gap, safe_speed
+from coach.coach_view import TownView, box_corners
+from car.traffic import find_lead, red_light_gap, safe_speed
 sys.path.append(r"C:\CARLA\PythonAPI\carla")
 from agents.navigation.global_route_planner import GlobalRoutePlanner
 

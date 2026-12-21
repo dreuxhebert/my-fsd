@@ -1,7 +1,7 @@
 """The exam: FSD drives the same 20 trips in the test town by itself, and the simulator grades it.
 
-python test.py            run the exam (about 20 to 40 minutes)
-python test.py --watch    same, but CARLA's window follows the car so you can watch
+python -m exam.test            run the exam (about 20 to 40 minutes)
+python -m exam.test --watch    same, but CARLA's window follows the car so you can watch
 
 No window, no controller, no takeovers. Close cockpit.py first.
 The trips are picked once and saved in test_trips.json, so every run is the same exam.
@@ -15,8 +15,9 @@ import sys
 import time
 import carla
 import numpy as np
-from pilot import Pilot, pedals
-from traffic import add_traffic, load_lights, how_far, past_start
+from driver.pilot import Pilot, pedals
+from car.traffic import add_traffic, load_lights, how_far, past_start
+from paths import MODELS, LOGS, EXAM
 sys.path.append(r"C:\CARLA\PythonAPI\carla")
 from agents.navigation.global_route_planner import GlobalRoutePlanner
 
@@ -92,13 +93,13 @@ def make_trips():
             trips.append({"start": a, "goal": b})
     return trips
 
-saved = json.load(open("test_trips.json")) if os.path.exists("test_trips.json") else None
+saved = json.load(open(EXAM / "test_trips.json")) if os.path.exists(EXAM / "test_trips.json") else None
 if saved and saved["town"] == TOWN and saved.get("version") == VERSION:
     trips = saved["trips"]
 else:
     print("picking the 20 exam trips (only happens once)...")
     trips = make_trips()
-    json.dump({"town": TOWN, "version": VERSION, "trips": trips}, open("test_trips.json", "w"), indent=1)
+    json.dump({"town": TOWN, "version": VERSION, "trips": trips}, open(EXAM / "test_trips.json", "w"), indent=1)
 print(f"exam: {len(trips)} trips in {TOWN}")
 
 # ---------- car, camera, crash sensor, traffic ----------
@@ -302,11 +303,11 @@ if results:
     print(f"  arrived {arrived}/{done}, crashed {crashes}, stuck {stuck}, too slow {slow}, lost {lost}")
     print(f"  ran {reds} red lights, left the lane {exits} times in {km:.1f} km")
     print(f"  average speed on finished trips: {mph:.0f} mph")
-    brain_time = time.strftime("%m-%d %H:%M", time.localtime(os.path.getmtime("brain.pt")))
-    new = not os.path.exists("test_results.csv")
-    with open("test_results.csv", "a") as f:
+    brain_time = time.strftime("%m-%d %H:%M", time.localtime(os.path.getmtime(MODELS / "brain.pt")))
+    new = not os.path.exists(LOGS / "test_results.csv")
+    with open(LOGS / "test_results.csv", "a") as f:
         if new:
             f.write("when,town,brain saved,trips,arrived,crashed,stuck,too slow,lost,red lights run,lane exits,km,mph\n")
         f.write(f"{time.strftime('%m-%d %H:%M')},{TOWN},{brain_time},{done},{arrived},{crashes},{stuck},{slow},{lost},"
                 f"{reds},{exits},{km:.1f},{mph:.0f}\n")
-    print("  saved to test_results.csv")
+    print("  saved to logs/test_results.csv")

@@ -4,13 +4,12 @@ __pycache__/
 venv/
 
 # Driving data and pictures (gigabytes, stays on my PC)
-drives/
-school/
+data/
 old/
-data2.csv
 
 # Trained networks (too big for GitHub)
+models/
 *.pt
 
 # Logs that change every run
-coach_log.csv
+logs/coach_log.csv

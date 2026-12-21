@@ -4,8 +4,9 @@ import threading
 import time
 import cv2
 import numpy as np
+from paths import DRIVES
 
-FOLDER = "drives"
+FOLDER = DRIVES
 CAMERAS = ["front", "left", "right", "back"]
 COLUMNS = ["frame", "steer", "gas", "brake", "speed", "command", "car_gap", "light_gap",
            "x", "y", "yaw", "time"]
@@ -26,7 +27,7 @@ class Recorder:
                 old = f.readline().strip().split(",") != COLUMNS
             if old:
                 os.replace(self.path, os.path.join(FOLDER, time.strftime("old_%H%M%S.csv")))
-                print("data.csv was from an older version, so I renamed it and started a new one")
+                print("data/drives/data.csv was from an older version, so I renamed it and started a new one")
         if os.path.exists(self.path):
             with open(self.path) as f:
                 self.saved = max(sum(1 for _ in f) - 1, 0)

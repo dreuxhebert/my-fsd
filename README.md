@@ -32,23 +32,31 @@ Everything here is written by hand in Python and PyTorch, including the reinforc
 
 | File | What it does |
 |---|---|
-| `cockpit.py` | Drive it yourself (PS5 controller or keyboard), first or third person, FSD button, live FSD screen, traffic, takeovers |
-| `screen.py`, `traffic.py` | The in-car FSD screen; traffic, car ahead and red light helpers |
-| `recorder.py`, `tidy.py` | Records 4 cameras + driving data; removes bad sessions |
-| `model.py`, `pilot.py`, `train.py` | The camera network, turning its path into steering and pedals, and its training |
-| `school.py`, `expert.py` | Lane school and its lane teacher |
-| `test.py` | The exam (20 trips in Town05) |
-| `coach_view.py`, `coach_env.py`, `coach_model.py`, `coach_train.py` | The RL coach: its top-down view, the CARLA environment and reward, the network, and PPO |
+| `car/cockpit.py` | Drive it yourself (PS5 controller or keyboard), first or third person, FSD button, live FSD screen, traffic, takeovers |
+| `car/screen.py`, `car/traffic.py` | The in-car FSD screen; traffic, car ahead and red light helpers |
+| `car/recorder.py`, `car/tidy.py` | Records 4 cameras + driving data; removes bad sessions |
+| `driver/model.py`, `driver/pilot.py`, `driver/train.py` | The camera network, turning its path into steering and pedals, and its training |
+| `driver/school.py`, `driver/expert.py` | Lane school and its lane teacher |
+| `exam/test.py`, `exam/test_trips.json` | The exam (20 trips in Town05) and its saved trips |
+| `coach/coach_view.py`, `coach/coach_env.py`, `coach/coach_model.py`, `coach/coach_train.py` | The RL coach: its top-down view, the CARLA environment and reward, the network, and PPO |
+| `paths.py` | Where the folders below are, so the scripts find them from anywhere |
+| `models/` | Trained networks: `brain.pt`, `brain_best.pt`, `coach.pt`, `coach_best.pt` (not in the repo) |
+| `logs/` | `takeovers.csv`, `test_results.csv`, `coach_log.csv` |
+| `data/drives/`, `data/school/` | Recorded driving and lane school pictures (not in the repo) |
 
 ## Running it
 
 Needs CARLA 0.9.16 in `C:\CARLA`, Python 3.12, and `carla`, `torch`, `torchvision`, `pygame`, `numpy`, `opencv-python`, `networkx`, `shapely`.
 
+Run everything from the project folder (`C:\carla-project`):
+
 ```
-python cockpit.py --town Town03                  # drive
-python train.py                                  # train the camera network
-python test.py                                   # take the exam
-python coach_train.py --hours 8 --servers 4      # train the RL coach
+python -m car.cockpit --town Town03                  # drive
+python -m car.tidy                                   # list recorded drives (add a name to remove one)
+python -m driver.school                              # lane school
+python -m driver.train                               # train the camera network
+python -m exam.test                                  # take the exam
+python -m coach.coach_train --hours 8 --servers 4    # train the RL coach
 ```
 
 Driving data and trained networks aren't in this repo (they're gigabytes).

@@ -3,8 +3,9 @@ import os
 import shutil
 import sys
 from collections import Counter
+from paths import DRIVES
 
-PATH = os.path.join("drives", "data.csv")
+PATH = os.path.join(DRIVES, "data.csv")
 
 with open(PATH, newline="") as f:
     rows = list(csv.reader(f))
@@ -19,14 +20,14 @@ if len(sys.argv) < 2:
 
 drop = sys.argv[1]
 if drop not in sessions:
-    sys.exit(f"no drive called {drop}. Run python tidy.py to see the list.")
-shutil.copy(PATH, os.path.join("drives", "data_backup.csv"))
+    sys.exit(f"no drive called {drop}. Run python -m car.tidy to see the list.")
+shutil.copy(PATH, os.path.join(DRIVES, "data_backup.csv"))
 keep = [row for row in rows if row[0].split("/")[0] != drop]
 with open(PATH, "w", newline="") as f:
     writer = csv.writer(f)
     writer.writerow(header)
     writer.writerows(keep)
-folder = os.path.join("drives", drop)
+folder = os.path.join(DRIVES, drop)
 if os.path.isdir(folder):
     shutil.rmtree(folder)
-print(f"removed {drop}: {sessions[drop]} pictures. {len(keep)} left. Backup saved as drives/data_backup.csv")
+print(f"removed {drop}: {sessions[drop]} pictures. {len(keep)} left. Backup saved as data/drives/data_backup.csv")

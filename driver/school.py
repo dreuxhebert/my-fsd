@@ -2,9 +2,9 @@
 
 It only learns WHERE the lane is. Stopping, following cars and speed come from my own driving.
 
-python school.py                 2 laps of drive + train
-python school.py --hours 2       keeps going for 2 hours
-python school.py --town Town03   drives in Town03 instead of TOWN below
+python -m driver.school                 2 laps of drive + train
+python -m driver.school --hours 2       keeps going for 2 hours
+python -m driver.school --town Town03   drives in Town03 instead of TOWN below
 """
 import csv
 import math
@@ -17,8 +17,9 @@ import time
 import carla
 import cv2
 import numpy as np
-from expert import AHEAD, how_lost, lane_points, lane_speed
-from pilot import Pilot, aim, follow_path, pedals
+from driver.expert import AHEAD, how_lost, lane_points, lane_speed
+from driver.pilot import Pilot, aim, follow_path, pedals
+from paths import MODELS, SCHOOL
 sys.path.append(r"C:\CARLA\PythonAPI\carla")
 from agents.navigation.global_route_planner import GlobalRoutePlanner
 
@@ -139,7 +140,7 @@ class School:
 
     def lap(self, pilot, writer, session):
         """Drive until enough pictures are saved. pilot=None means the lane teacher steers the whole lap."""
-        os.makedirs(os.path.join("school", session), exist_ok=True)
+        os.makedirs(os.path.join(SCHOOL, session), exist_ok=True)
         stats = {"meters": 0.0, "drifted": 0, "crashed": 0, "trips": 0}
         saved = count = 0
         route, options = self.new_trip()
@@ -212,7 +213,7 @@ class School:
             count += 1
             if count % 2 == 0 and speed > 0.5:
                 name = f"{session}/{count}"
-                cv2.imwrite(f"school/{name}_front.jpg", cv2.cvtColor(picture, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 92])
+                cv2.imwrite(f"{SCHOOL}/{name}_front.jpg", cv2.cvtColor(picture, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 92])
                 lane = lane_points(path, here, speed, AHEAD)
                 writer.writerow([name, round(speed, 3), command] + [round(float(p), 3) for p in lane.ravel()])
                 saved += 1
@@ -224,13 +225,13 @@ class School:
 
 def run_lap(network, session):
     """One lap of driving. Reconnects and tries again if CARLA has a problem."""
-    os.makedirs("school", exist_ok=True)
+    os.makedirs(SCHOOL, exist_ok=True)
     for attempt in range(4):
         school = None
         try:
             school = School(connect())
-            new = not os.path.exists("school/data.csv")
-            with open("school/data.csv", "a", newline="") as f:
+            new = not os.path.exists(SCHOOL / "data.csv")
+            with open(SCHOOL / "data.csv", "a", newline="") as f:
                 writer = csv.writer(f)
                 if new:
                     writer.writerow(COLUMNS)
@@ -244,16 +245,16 @@ def run_lap(network, session):
     raise SystemExit("CARLA kept failing, so I stopped. Everything saved so far is fine.")
 
 def main():
-    from train import train
+    from driver.train import train
     hours = float(sys.argv[sys.argv.index("--hours") + 1]) if "--hours" in sys.argv else 0
     began = time.time()
-    os.makedirs("school", exist_ok=True)
-    lap = len([f for f in os.listdir("school") if os.path.isdir(os.path.join("school", f))])
+    os.makedirs(SCHOOL, exist_ok=True)
+    lap = len([f for f in os.listdir(SCHOOL) if os.path.isdir(os.path.join(SCHOOL, f))])
     best = -1.0
-    if os.path.exists("school/best.txt"):
-        best = float(open("school/best.txt").read())
+    if os.path.exists(SCHOOL / "best.txt"):
+        best = float(open(SCHOOL / "best.txt").read())
 
-    if not os.path.exists("brain.pt"):
+    if not os.path.exists(MODELS / "brain.pt"):
         print("Lap 0: the lane teacher steers and weaves on purpose")
         run_lap(False, time.strftime("%m%d_%H%M%S"))
         train(fresh=True)
@@ -263,26 +264,26 @@ def main():
         laps += 1
         lap += 1
         print(f"\nLap {laps}: the network steers in {TOWN}")
-        shutil.copy("brain.pt", "school/tested.pt")
+        shutil.copy(MODELS / "brain.pt", SCHOOL / "tested.pt")
         stats = run_lap(True, time.strftime("%m%d_%H%M%S"))
         wrong = stats["drifted"] + stats["crashed"]
         score = stats["meters"] / max(wrong, 1)
         print(f"  steered {stats['meters'] / 1609:.2f} miles by itself, finished {stats['trips']} trips")
         print(f"  drifted out of the lane {stats['drifted']} times, crashed {stats['crashed']} times")
         print(f"  SCORE: {score:.0f} meters per mistake")
-        new = not os.path.exists("school/scores.csv")
-        with open("school/scores.csv", "a", newline="") as f:
+        new = not os.path.exists(SCHOOL / "scores.csv")
+        with open(SCHOOL / "scores.csv", "a", newline="") as f:
             writer = csv.writer(f)
             if new:
                 writer.writerow(["when", "score"] + list(stats))
             writer.writerow([time.strftime("%m-%d %H:%M"), round(score, 1)] + [round(v, 1) for v in stats.values()])
         if score > best:
             best = score
-            shutil.copy("school/tested.pt", "brain_best.pt")
-            open("school/best.txt", "w").write(str(best))
-            print("  best one yet, saved as brain_best.pt")
+            shutil.copy(SCHOOL / "tested.pt", MODELS / "brain_best.pt")
+            open(SCHOOL / "best.txt", "w").write(str(best))
+            print("  best one yet, saved as models/brain_best.pt")
         train()
-    print("\nDone. Best score:", round(best), "meters per mistake. Now run cockpit.py, turn on FSD and correct it.")
+    print("\nDone. Best score:", round(best), "meters per mistake. Now run python -m car.cockpit, turn on FSD and correct it.")
 
 if __name__ == "__main__":
     main()

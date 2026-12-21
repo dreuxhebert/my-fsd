@@ -1,7 +1,8 @@
 import math
 import numpy as np
 import torch
-from model import Brain, TOP, BOTTOM, FAR
+from driver.model import Brain, TOP, BOTTOM, FAR
+from paths import MODELS
 
 WHEELBASE = 2.9      # meters between the front and back wheels
 MAX_ANGLE = 1.22     # how far the front wheels turn, in radians
@@ -42,7 +43,7 @@ def pedals(target_speed, speed):
 class Pilot:
     """Loads a trained network and turns what it sees into driving."""
 
-    def __init__(self, file="brain.pt"):
+    def __init__(self, file=MODELS / "brain.pt"):
         self.size = (400, 240)
         self.car = self.red = None      # what the camera noticed: distance in meters, or None
         self.sure = {"car": 0.0, "red": 0.0}

@@ -6,10 +6,11 @@ import time
 import carla
 import numpy as np
 import pygame
-from pilot import Pilot
-from recorder import Recorder
-from traffic import add_traffic, load_lights, find_lead, red_light_gap, safe_speed
-from screen import SIZES, load_lanes, draw_screen, put_in_car
+from driver.pilot import Pilot
+from car.recorder import Recorder
+from car.traffic import add_traffic, load_lights, find_lead, red_light_gap, safe_speed
+from car.screen import SIZES, load_lanes, draw_screen, put_in_car
+from paths import MODELS, LOGS
 sys.path.append(r"C:\CARLA\PythonAPI\carla")
 from agents.navigation.global_route_planner import GlobalRoutePlanner
 
@@ -19,15 +20,15 @@ CHASE = carla.Transform(carla.Location(x=-6, z=2.8), carla.Rotation(pitch=-12))
 SAFETY = False  # True = the simulator brakes for cars and red lights. Off, so I see its real mistakes and fix them
 TRAFFIC = 15
 RATE = 30  # frames per second, try 60 if it runs well
-TOWN = "Town10HD"  # Town01 to Town05 or Town10HD. Or pick one when starting: python cockpit.py --town Town03
+TOWN = "Town10HD"  # Town01 to Town05 or Town10HD. Or pick one when starting: python -m car.cockpit --town Town03
 if "--town" in sys.argv:
     TOWN = sys.argv[sys.argv.index("--town") + 1]
 NAMES = ["Follow road", "Turn left", "Turn right", "Go straight"]
 
 # ---------- load the network ----------
-pilot = Pilot() if os.path.exists("brain.pt") else None
+pilot = Pilot() if os.path.exists(MODELS / "brain.pt") else None
 if pilot is None:
-    print("no brain.pt yet, so FSD won't turn on. Run school.py first.")
+    print("no models/brain.pt yet, so FSD won't turn on. Run python -m driver.school first.")
 
 # ---------- connect to CARLA ----------
 client = carla.Client("localhost", 2000)
@@ -513,8 +514,8 @@ finally:
         print(f"MILES PER TAKEOVER: {miles / max(takeovers, 1):.2f}")
         if SAFETY:
             print(f"Safety check stepped in {saves} times, woke it up {nudges} times.")
-        new = not os.path.exists("takeovers.csv")
-        with open("takeovers.csv", "a") as f:
+        new = not os.path.exists(LOGS / "takeovers.csv")
+        with open(LOGS / "takeovers.csv", "a") as f:
             if new:
                 f.write("when,miles,takeovers,hits,miles per takeover\n")
             f.write(f"{time.strftime('%m-%d %H:%M')},{miles:.2f},{takeovers},{hits},{miles / max(takeovers, 1):.2f}\n")

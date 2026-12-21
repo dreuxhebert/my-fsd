@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from coach_view import CHANNELS
+from coach.coach_view import CHANNELS
 
 
 class Coach(nn.Module):

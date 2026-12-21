@@ -1,9 +1,9 @@
 """Trains the coach by reinforcement learning, using PPO written out by hand.
 
-python coach_train.py                          30 minutes, 1 CARLA (a first check)
-python coach_train.py --hours 8 --servers 4    overnight with 4 CARLAs
-python coach_train.py --show                   also shows what the first CARLA's coach sees
-python coach_train.py --fresh                  start over instead of continuing from coach.pt
+python -m coach.coach_train                          30 minutes, 1 CARLA (a first check)
+python -m coach.coach_train --hours 8 --servers 4    overnight with 4 CARLAs
+python -m coach.coach_train --show                   also shows what the first CARLA's coach sees
+python -m coach.coach_train --fresh                  start over instead of continuing from coach.pt
 
 It starts its own CARLAs (no window, no graphics) on ports 2000, 2010, 2020 ... Close cockpit.py first.
 Never trains in Town05, so the exam stays fair.
@@ -25,9 +25,10 @@ import time
 from collections import Counter, deque
 import numpy as np
 import torch
-from coach_model import Coach, choices, to_controls
-from coach_view import CHANNELS, SIZE, picture
-from coach_env import worker
+from coach.coach_model import Coach, choices, to_controls
+from coach.coach_view import CHANNELS, SIZE, picture
+from coach.coach_env import worker
+from paths import MODELS, LOGS
 
 TOWNS = ["Town10HD", "Town03", "Town01", "Town02"]    # never Town05, that's the exam
 STEPS = 512          # steps per CARLA per round
@@ -89,12 +90,12 @@ def main():
     coach = Coach().to(device)
     optimizer = torch.optim.Adam(coach.parameters(), lr=LEARNING_RATE, eps=1e-5)
     total, best, rounds = 0, -1e9, 0
-    if os.path.exists("coach.pt") and "--fresh" not in sys.argv:
-        saved = torch.load("coach.pt", map_location=device)
+    if os.path.exists(MODELS / "coach.pt") and "--fresh" not in sys.argv:
+        saved = torch.load(MODELS / "coach.pt", map_location=device)
         coach.load_state_dict(saved["coach"])
         optimizer.load_state_dict(saved["optimizer"])
         total, best, rounds = saved["steps"], saved["best"], saved["rounds"]
-        print(f"continuing from coach.pt: {total} steps so far ({total * 0.1 / 3600:.1f} hours of driving)")
+        print(f"continuing from models/coach.pt: {total} steps so far ({total * 0.1 / 3600:.1f} hours of driving)")
 
     n = len(pipes)
     views = np.zeros((STEPS, n, CHANNELS, SIZE, SIZE), np.uint8)
@@ -213,15 +214,15 @@ def main():
                 line += f", last {len(recent)} episodes: score {score:.0f}, {meters:.0f} m before ending"
                 if len(recent) >= 20 and score > best:
                     best = score
-                    torch.save(coach.state_dict(), "coach_best.pt")
+                    torch.save(coach.state_dict(), MODELS / "coach_best.pt")
                     line += "  BEST"
             print(line)
             if ends:
                 print("   ended by: " + ", ".join(f"{k} {v}" for k, v in ends.most_common()))
             torch.save({"coach": coach.state_dict(), "optimizer": optimizer.state_dict(),
-                        "steps": total, "best": best, "rounds": rounds}, "coach.pt")
-            new_file = not os.path.exists("coach_log.csv")
-            with open("coach_log.csv", "a", newline="") as f:
+                        "steps": total, "best": best, "rounds": rounds}, MODELS / "coach.pt")
+            new_file = not os.path.exists(LOGS / "coach_log.csv")
+            with open(LOGS / "coach_log.csv", "a", newline="") as f:
                 w = csv.writer(f)
                 if new_file:
                     w.writerow(["when", "round", "steps", "hours driven", "x real time", "score", "meters", "change"] +
@@ -239,7 +240,7 @@ def main():
         time.sleep(3)
         if show:
             cv2.destroyAllWindows()
-        print("saved coach.pt (latest)" + (" and coach_best.pt (best so far)" if os.path.exists("coach_best.pt") else ""))
+        print("saved models/coach.pt (latest)" + (" and models/coach_best.pt (best so far)" if os.path.exists(MODELS / "coach_best.pt") else ""))
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Trains brain.pt on my driving, my takeovers, and lane school. Run it after a drive: python train.py"""
+"""Trains brain.pt on my driving, my takeovers, and lane school. Run it after a drive: python -m driver.train"""
 import csv
 import os
 import sys
@@ -9,14 +9,15 @@ import cv2
 import numpy as np
 import torch
 import torch.nn.functional as F
-from model import Brain, TIMES, TOP, BOTTOM, FAR
+from driver.model import Brain, TIMES, TOP, BOTTOM, FAR
+from paths import MODELS, DRIVES, SCHOOL
 
 BATCH = 64
 NEWEST = 150000      # most pictures to train on at once
 
 def load_rows():
     """Read data.csv and split it into unbroken stretches of driving."""
-    with open("drives/data.csv") as f:
+    with open(DRIVES / "data.csv") as f:
         rows = list(csv.DictReader(f))
     drives, current = [], []
     for row in rows:
@@ -34,7 +35,7 @@ def load_rows():
 
 def my_drives():
     """My own driving, if there is any. The answer is where I actually went in the next 2 seconds."""
-    if not os.path.exists("drives/data.csv"):
+    if not os.path.exists(DRIVES / "data.csv"):
         return []
     out = []
     for n, drive in enumerate(load_rows()):
@@ -49,19 +50,19 @@ def my_drives():
             # the 30-second chunk this picture belongs to, named by its session folder so the name never changes
             block = ("me", r["frame"].split("/")[0], int(r["time"] // 30))
             who = "takeover" if r["frame"].startswith("takeover") else "me"
-            out.append(("drives/" + r["frame"], r["speed"], int(r["command"]), path, who, block, (r["car_gap"], r["light_gap"])))
+            out.append((f"{DRIVES}/" + r["frame"], r["speed"], int(r["command"]), path, who, block, (r["car_gap"], r["light_gap"])))
     return out
 
 def school_drives():
     """Lane pictures from school.py. The answer is only where the lane goes, not how fast to drive."""
-    if not os.path.exists("school/data.csv"):
+    if not os.path.exists(SCHOOL / "data.csv"):
         return []
     out = []
-    with open("school/data.csv") as f:
+    with open(SCHOOL / "data.csv") as f:
         for r in csv.DictReader(f):
             path = np.array([float(r[f"p{i}"]) for i in range(16)]).reshape(8, 2)
             session, frame = r["frame"].split("/")
-            out.append(("school/" + r["frame"], float(r["speed"]), int(r["command"]), path, "lane",
+            out.append((f"{SCHOOL}/" + r["frame"], float(r["speed"]), int(r["command"]), path, "lane",
                         (session, int(frame) // 600), (999.0, 999.0)))
     return out[-NEWEST:]
 
@@ -136,10 +137,10 @@ def train(rounds=12, steps=250, fresh=False, scratch=False):
     chance /= chance.sum()
 
     brain = Brain(ready_made=not scratch).to(device)
-    warm = os.path.exists("brain.pt") and not fresh
+    warm = os.path.exists(MODELS / "brain.pt") and not fresh
     if warm:
-        brain.load_state_dict(torch.load("brain.pt", map_location=device))
-        print("continuing from the last brain.pt")
+        brain.load_state_dict(torch.load(MODELS / "brain.pt", map_location=device))
+        print("continuing from the last models/brain.pt")
     # Continuing = small nudges, so it doesn't get knocked off what it already knows
     top = 3e-5 if warm else 3e-4
     optimizer = torch.optim.AdamW(brain.parameters(), lr=top, weight_decay=1e-3)
@@ -212,7 +213,7 @@ def train(rounds=12, steps=250, fresh=False, scratch=False):
         note = ""
         if miss.mean() < best:
             best = float(miss.mean())
-            torch.save(brain.state_dict(), "brain.pt")
+            torch.save(brain.state_dict(), MODELS / "brain.pt")
             keep = (miss, seen)
             improved = True
             note = "  saved"
@@ -220,7 +221,7 @@ def train(rounds=12, steps=250, fresh=False, scratch=False):
     pool.shutdown()
     ahead.shutdown()
     if not improved:
-        print("  no round beat the old brain.pt, so it was kept as it was")
+        print("  no round beat the old models/brain.pt, so it was kept as it was")
     miss, seen = keep
     for kind in sorted(set(kinds[test])):
         print(f"  {kind}: {miss[kinds[test] == kind].mean():.2f} meters")
