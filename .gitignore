@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+venv/
+
+# Driving data and pictures (gigabytes, stays on my PC)
+drives/
+school/
+old/
+data2.csv
+
+# Trained networks (too big for GitHub)
+*.pt
+
+# Logs that change every run
+coach_log.csv
