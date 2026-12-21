@@ -1,0 +1,85 @@
+{
+ "town": "Town05",
+ "trips": [
+  {
+   "start": 227,
+   "goal": 64
+  },
+  {
+   "start": 276,
+   "goal": 104
+  },
+  {
+   "start": 301,
+   "goal": 188
+  },
+  {
+   "start": 47,
+   "goal": 159
+  },
+  {
+   "start": 242,
+   "goal": 280
+  },
+  {
+   "start": 140,
+   "goal": 176
+  },
+  {
+   "start": 273,
+   "goal": 172
+  },
+  {
+   "start": 1,
+   "goal": 221
+  },
+  {
+   "start": 170,
+   "goal": 178
+  },
+  {
+   "start": 67,
+   "goal": 66
+  },
+  {
+   "start": 236,
+   "goal": 222
+  },
+  {
+   "start": 154,
+   "goal": 214
+  },
+  {
+   "start": 239,
+   "goal": 196
+  },
+  {
+   "start": 57,
+   "goal": 47
+  },
+  {
+   "start": 52,
+   "goal": 33
+  },
+  {
+   "start": 244,
+   "goal": 221
+  },
+  {
+   "start": 136,
+   "goal": 67
+  },
+  {
+   "start": 7,
+   "goal": 108
+  },
+  {
+   "start": 209,
+   "goal": 70
+  },
+  {
+   "start": 32,
+   "goal": 253
+  }
+ ]
+}
