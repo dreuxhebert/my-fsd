@@ -235,11 +235,11 @@ class CoachEnv:
                 right_speed = min(right_speed, safe_speed(gap, cars[lead][2], 5))
             light = red_light_gap(path, [(l, s) for l, s, _ in self.stops], RED, here)
             if light < 999:
-                right_speed = min(right_speed, safe_speed(light, 0, 2))
+                right_speed = min(right_speed, safe_speed(light, 0, 1))
 
         reward = 1.0 - abs(speed - right_speed) / MAX_SPEED
         reward -= 0.5 * off
-        reward -= 0.5 * min(heading, 90) / 90
+        reward -= math.radians(min(heading, 90))    # Roach's rotation penalty: about -0.17 a step for 10 degrees off
         reward -= 0.1 if jerk else 0.0
 
         # did it just run a red? (same check as the exam)

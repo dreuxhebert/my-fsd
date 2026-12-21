@@ -96,6 +96,9 @@ def main():
         optimizer.load_state_dict(saved["optimizer"])
         total, best, rounds = saved["steps"], saved["best"], saved["rounds"]
         print(f"continuing from models/coach.pt: {total} steps so far ({total * 0.1 / 3600:.1f} hours of driving)")
+        if "--reset-best" in sys.argv:
+            best = -1e9
+            print("best score reset (the scoring rules changed)")
 
     n = len(pipes)
     views = np.zeros((STEPS, n, CHANNELS, SIZE, SIZE), np.uint8)
