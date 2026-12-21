@@ -1,0 +1,32 @@
+import csv
+import os
+import shutil
+import sys
+from collections import Counter
+
+PATH = os.path.join("drives", "data.csv")
+
+with open(PATH, newline="") as f:
+    rows = list(csv.reader(f))
+header, rows = rows[0], rows[1:]
+sessions = Counter(row[0].split("/")[0] for row in rows)
+
+if len(sys.argv) < 2:
+    for name, count in sorted(sessions.items()):
+        print(f"{name:32} {count:6} pictures  ({count / 600:.1f} min)")
+    print(f"\ntotal: {len(rows)} pictures")
+    sys.exit()
+
+drop = sys.argv[1]
+if drop not in sessions:
+    sys.exit(f"no drive called {drop}. Run python tidy.py to see the list.")
+shutil.copy(PATH, os.path.join("drives", "data_backup.csv"))
+keep = [row for row in rows if row[0].split("/")[0] != drop]
+with open(PATH, "w", newline="") as f:
+    writer = csv.writer(f)
+    writer.writerow(header)
+    writer.writerows(keep)
+folder = os.path.join("drives", drop)
+if os.path.isdir(folder):
+    shutil.rmtree(folder)
+print(f"removed {drop}: {sessions[drop]} pictures. {len(keep)} left. Backup saved as drives/data_backup.csv")
