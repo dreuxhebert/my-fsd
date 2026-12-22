@@ -1,39 +1,42 @@
+"""Turns the camera network's predicted path into steering (pure pursuit) and pedals.
+Imported by car.cockpit, driver.school and exam.test.
+"""
 import math
 import numpy as np
 import torch
 from driver.model import Brain, TOP, BOTTOM, FAR
 from paths import MODELS
 
-WHEELBASE = 2.9      # meters between the front and back wheels
-MAX_ANGLE = 1.22     # how far the front wheels turn, in radians
+WHEELBASE = 2.9      # m
+MAX_ANGLE = 1.22     # rad, front-wheel angle at full lock
 
 def aim(spot):
-    """Steering that takes the car through one point (meters ahead, meters right)."""
-    x, y = spot[0] + WHEELBASE / 2, spot[1]       # measured from the back wheels
+    """Pure-pursuit steering through one point (m ahead, m right)."""
+    x, y = spot[0] + WHEELBASE / 2, spot[1]       # rear-axle frame
     wheels = math.atan2(2 * WHEELBASE * math.sin(math.atan2(y, x)), math.hypot(x, y))
     return max(-1.0, min(1.0, wheels / MAX_ANGLE))
 
 def follow_path(path, speed):
-    """Turn a predicted path into (steering, target speed).
+    """Predicted path -> (steering, or None to hold the wheel; target speed).
 
-    path: 4 points at 0.5, 1, 1.5 and 2 seconds, each (meters ahead, meters right).
+    path: 4 (m ahead, m right) points at 0.5, 1, 1.5 and 2 s.
     """
     target_speed = float(np.hypot(*(path[1] - path[0])) / 0.5)
     if target_speed < 0.6:
         target_speed = 0.0
 
-    # Aim at a point further away when going faster, measured from the back wheels
+    # lookahead grows with speed (min 5 m)
     reach = max(5.0, speed * 1.0)
     points = np.vstack([[0.0, 0.0], path]) + [WHEELBASE / 2, 0.0]
     far = np.hypot(points[:, 0], points[:, 1])
     if far[-1] < 3.0:
-        return None, target_speed            # barely moving, so don't touch the wheel
+        return None, target_speed            # path too short to steer from reliably
     reach = min(reach, far[-1])
     spot = [np.interp(reach, far, points[:, 0]) - WHEELBASE / 2, np.interp(reach, far, points[:, 1])]
     return aim(spot), target_speed
 
 def pedals(target_speed, speed):
-    """Turn a target speed into (gas, brake)."""
+    """Proportional (gas, brake) toward a target speed; holds the brake when stopping."""
     gas = min(0.7, (target_speed - speed) * 0.4) if speed < target_speed and target_speed > 0.5 else 0.0
     brake = min(1.0, (speed - target_speed) * 0.35) if speed > target_speed + 0.3 else 0.0
     if target_speed < 0.5:
@@ -41,11 +44,11 @@ def pedals(target_speed, speed):
     return gas, brake
 
 class Pilot:
-    """Loads a trained network and turns what it sees into driving."""
+    """Runs a trained Brain: camera image, speed and command -> steering, target speed, path."""
 
     def __init__(self, file=MODELS / "brain.pt"):
         self.size = (400, 240)
-        self.car = self.red = None      # what the camera noticed: distance in meters, or None
+        self.car = self.red = None      # detected distance in m, or None
         self.sure = {"car": 0.0, "red": 0.0}
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.brain = Brain(ready_made=False)
@@ -68,7 +71,7 @@ class Pilot:
         return self.steer, target_speed, path
 
     def notice(self, answer):
-        """Is there a car or a red light? Averaged over a few frames so it doesn't flicker."""
+        """Car / red-light detections, smoothed over frames (EMA) to avoid flicker."""
         for name, i in (("car", 0), ("red", 2)):
             self.sure[name] += (float(torch.sigmoid(answer[i])) - self.sure[name]) * 0.35
         self.car = max(0.0, float(answer[1]) * FAR) if self.sure["car"] > 0.5 else None

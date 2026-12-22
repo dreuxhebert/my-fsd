@@ -1,16 +1,5 @@
-"""One CARLA world the coach practices in. No graphics, so it runs much faster than real time.
-
-Every step: the coach picks steering and gas/brake, the world moves 0.1 seconds, and the coach gets
-its new top-down view, a few numbers (speed, its last controls), and a score for that step.
-
-The score (reward), every 0.1 seconds:
-  + up to 1 for driving at the right speed. The right speed is MAX_SPEED, but less when a car or a
-    red light is close ahead (just enough to stop smoothly in time), so stopping at a red scores well
-  - 0.5 per meter off the middle of the lane
-  - up to 0.5 for pointing the wrong way compared to the route
-  - 0.1 for jerking the wheel
-The episode ends with a big minus for: crashing, running a red, ending up over 2.5 m off the route
-(the other lane or the sidewalk), or sitting still for 60 seconds when the way is clear.
+"""RL coach environment: a headless CARLA world with top-down observations, reward and termination.
+Not run directly; used by coach.coach_train (via worker) and coach.coach_watch.
 """
 import math
 import random
@@ -26,17 +15,17 @@ sys.path.append(r"C:\CARLA\PythonAPI\carla")
 from agents.navigation.global_route_planner import GlobalRoutePlanner
 
 CARLA_EXE = r"C:\CARLA\CarlaUE4.exe"
-STEP = 0.1            # seconds per step
-MAX_SPEED = 8.0       # m/s, about 18 mph
+STEP = 0.1            # s per env step
+MAX_SPEED = 8.0       # m/s (~18 mph)
 TRAFFIC = 20
-LONGEST = 3000        # steps per episode (5 minutes of driving), then it starts fresh
+LONGEST = 3000        # 5 min episode cap
 RED = (carla.TrafficLightState.Red, carla.TrafficLightState.Yellow)
 STATES = {carla.TrafficLightState.Red: 0, carla.TrafficLightState.Yellow: 1, carla.TrafficLightState.Green: 2}
 CRASH, RAN_RED, OFF_ROUTE, BLOCKED = -10.0, -10.0, -10.0, -5.0
 
 
 def start_server(port):
-    """Start a CARLA with no window on this port, if one isn't already running there."""
+    """Launch a headless CARLA on this port unless one is already running."""
     client = carla.Client("localhost", port)
     client.set_timeout(5.0)
     try:
@@ -45,14 +34,14 @@ def start_server(port):
     except RuntimeError:
         pass
     print(f"starting CARLA on port {port} (no graphics card use at all)...")
-    # -nullrhi turns rendering off completely, so it takes almost no video memory. The coach never needs
-    # pictures from CARLA (it draws its own view), so 4 of these fit where 4 normal CARLAs don't.
+    # -nullrhi disables rendering entirely, so a server uses almost no VRAM. The coach draws its own
+    # view and never needs camera images, which is what lets 4 servers fit on one GPU.
     subprocess.Popen([CARLA_EXE, f"-carla-rpc-port={port}", "-nullrhi", "-nosound"])
     time.sleep(60)
 
 
 def hidden_lane_change(route):
-    """Same check as cockpit.py: the route slides over 1.5 m sideways in one step."""
+    """True if the route shifts >1.5 m sideways in one ~2 m step (an unannounced lane change). Same as car.cockpit."""
     for (a, _), (b, _) in zip(route, route[1:]):
         ahead = a.transform.get_forward_vector()
         dx = b.transform.location.x - a.transform.location.x
@@ -82,7 +71,7 @@ class CoachEnv:
         self.planner = GlobalRoutePlanner(self.map, 2.0)
         self.view = TownView(self.map)
 
-        # every stop line, with its light
+        # stop lines: (light, center for distance checks, corners for drawing)
         self.stops = []
         for light in self.world.get_actors().filter("traffic.traffic_light*"):
             for w in light.get_stop_waypoints():
@@ -101,7 +90,6 @@ class CoachEnv:
         self.bumper = self.world.spawn_actor(library.find("sensor.other.collision"), carla.Transform(), attach_to=self.car)
         self.bumper.listen(lambda event: self.crashed.append(event.other_actor.type_id))
 
-        # traffic, driven by CARLA's traffic manager
         self.manager = self.client.get_trafficmanager(tm_port)
         self.manager.set_global_distance_to_leading_vehicle(2.5)
         self.manager.set_random_device_seed(seed)
@@ -124,7 +112,7 @@ class CoachEnv:
         s = self.world.get_settings()
         s.synchronous_mode = sync
         s.fixed_delta_seconds = STEP if sync else None
-        s.no_rendering_mode = sync         # no graphics while training, back to normal when done
+        s.no_rendering_mode = sync         # restored on close so the server is usable afterwards
         self.world.apply_settings(s)
 
     def close(self):
@@ -147,8 +135,8 @@ class CoachEnv:
         return None
 
     def check_alive(self):
-        """CARLA sometimes removes cars on its own. Drop traffic cars that are gone instead of crashing on them,
-        and say which car it was, so we learn why."""
+        """CARLA occasionally destroys actors on its own. Drop vanished traffic cars (and log it) instead of
+        crashing on them; raise if the ego car vanished so the worker restarts."""
         alive = {a.id for a in self.world.get_actors([self.car.id] + [a.id for a in self.others])}
         if self.car.id not in alive:
             raise RuntimeError("our own car was removed by CARLA")
@@ -166,7 +154,7 @@ class CoachEnv:
             if route:
                 break
             self.world.tick()
-        if route is None:       # couldn't find a clean one, take any route so training keeps going
+        if route is None:       # fall back to any route so training never stalls
             route = self.planner.trace_route(spot.location, self.random.choice(self.spots).location)
         self.car.set_target_velocity(carla.Vector3D(0, 0, 0))
         self.car.apply_control(carla.VehicleControl(brake=1.0))
@@ -179,7 +167,7 @@ class CoachEnv:
         self.step_on_route = 0
         self.steps = self.still = 0
         self.last = (0.0, 0.0, 0.0)            # steer, gas, brake
-        self.history = deque(maxlen=11)        # other cars' boxes for the last second
+        self.history = deque(maxlen=11)        # traffic boxes over the last 1 s
         self.last_stop, self.last_gap, self.last_red = None, 999, False
         self.meters = 0.0
         return self.observe()[0]
@@ -216,7 +204,7 @@ class CoachEnv:
         obs, here, cars, speed = self.observe()
         self.meters += speed * STEP
 
-        # where am I on the route
+        # route progress, lateral offset, heading error
         window = self.points[self.step_on_route:self.step_on_route + 15]
         away = np.hypot(window[:, 0] - here.location.x, window[:, 1] - here.location.y)
         self.step_on_route += int(away.argmin())
@@ -226,7 +214,8 @@ class CoachEnv:
         off = abs(f.x * dy - f.y * dx)
         heading = abs((here.rotation.yaw - wp.rotation.yaw + 180) % 360 - 180)
 
-        # the right speed right now
+        # Target speed drops so the car can brake smoothly to 5 m behind a lead car or 1 m before a red
+        # line; this is what makes stopping score well instead of being punished as "too slow".
         path = self.points[self.step_on_route:self.step_on_route + 100]
         right_speed = MAX_SPEED
         if len(path) > 2:
@@ -239,10 +228,10 @@ class CoachEnv:
 
         reward = 1.0 - abs(speed - right_speed) / MAX_SPEED
         reward -= 0.5 * off
-        reward -= math.radians(min(heading, 90))    # Roach's rotation penalty: about -0.17 a step for 10 degrees off
+        reward -= math.radians(min(heading, 90))    # Roach-style heading penalty: ~-0.17/step at 10 deg off
         reward -= 0.1 if jerk else 0.0
 
-        # did it just run a red? (same check as the exam)
+        # red-light run: same rule as the exam, so the coach is graded the same way
         stop, gap = self.stop_ahead(path, here)
         red_now = stop is not None and self.stops[stop][0].get_state() == carla.TrafficLightState.Red
         ran_red = (self.last_stop is not None and stop != self.last_stop and self.last_gap < 3
@@ -260,7 +249,7 @@ class CoachEnv:
         elif self.still * STEP > 60:
             end, reward = "blocked", reward + BLOCKED
         elif self.step_on_route >= len(self.route) - 5:
-            # made it: new destination from here, keep driving
+            # goal reached: chain a new route so the episode continues
             route = self.new_route(here.location)
             if route:
                 self.route = route
@@ -274,7 +263,7 @@ class CoachEnv:
         return obs, reward, end is not None, info
 
     def stop_ahead(self, path, here):
-        """The next stop line on my route (any color): (which one, meters to it), or (None, 999)."""
+        """Next stop line on the route, any light color: (index, meters to it) or (None, 999)."""
         path = path[:25]
         if len(path) < 2:
             return None, 999
@@ -292,7 +281,7 @@ class CoachEnv:
 
 
 def worker(conn, port, tm_port, town, seed):
-    """Runs in its own process: one CARLA, one CoachEnv. Restarts CARLA by itself if it crashes."""
+    """Worker process: owns one CARLA server and CoachEnv, serves step/close over the pipe, restarts CARLA on crashes."""
     env = None
     while True:
         try:
@@ -309,7 +298,7 @@ def worker(conn, port, tm_port, town, seed):
                 obs = env.reset()
             conn.send(("step", (obs, reward, done, info)))
         except (EOFError, BrokenPipeError, KeyboardInterrupt):
-            # training stopped (or Ctrl+C): put this CARLA back to normal and quit
+            # trainer exited or Ctrl+C: restore server settings before quitting
             if env is not None:
                 env.close()
             return

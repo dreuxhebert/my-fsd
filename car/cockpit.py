@@ -1,3 +1,8 @@
+"""Interactive cockpit: drive with a PS5 controller or keyboard, toggle FSD, record drives and takeovers.
+
+python -m car.cockpit                 drive in TOWN
+python -m car.cockpit --town Town03   drive in another town
+"""
 import math
 import os
 import random
@@ -17,10 +22,10 @@ from agents.navigation.global_route_planner import GlobalRoutePlanner
 WIDTH, HEIGHT = 1280, 720
 SEAT = carla.Location(x=-0.1, y=-0.35, z=1.25)
 CHASE = carla.Transform(carla.Location(x=-6, z=2.8), carla.Rotation(pitch=-12))
-SAFETY = False  # True = the simulator brakes for cars and red lights. Off, so I see its real mistakes and fix them
+SAFETY = False  # rule-based braking for cars/red lights; off so the network's real mistakes show up
 TRAFFIC = 15
-RATE = 30  # frames per second, try 60 if it runs well
-TOWN = "Town10HD"  # Town01 to Town05 or Town10HD. Or pick one when starting: python -m car.cockpit --town Town03
+RATE = 30  # fps; 60 if the machine keeps up
+TOWN = "Town10HD"  # override with --town
 if "--town" in sys.argv:
     TOWN = sys.argv[sys.argv.index("--town") + 1]
 NAMES = ["Follow road", "Turn left", "Turn right", "Go straight"]
@@ -32,11 +37,11 @@ if pilot is None:
 
 # ---------- connect to CARLA ----------
 client = carla.Client("localhost", 2000)
-client.set_timeout(60.0)   # switching towns can take a while
+client.set_timeout(60.0)   # loading a town can take ~1 min
 world = client.get_world()
 
 def lock_step(on):
-    """When on, CARLA waits for us to ask for each frame instead of racing ahead."""
+    """Toggle synchronous mode (CARLA waits for our tick)."""
     settings = world.get_settings()
     settings.synchronous_mode = on
     settings.fixed_delta_seconds = 1 / RATE if on else None
@@ -60,7 +65,7 @@ planner = GlobalRoutePlanner(world_map, 2.0)
 road = np.array([[w.transform.location.x, w.transform.location.y] for w in world_map.generate_waypoints(3.0)])
 lanes = load_lanes(world_map)
 stops = load_lights(world)
-world.freeze_all_traffic_lights(False)   # in case school.py got closed early
+world.freeze_all_traffic_lights(False)   # lane school freezes lights; undo if it was killed
 RED = (carla.TrafficLightState.Red, carla.TrafficLightState.Yellow)
 
 # ---------- window, sound, controller ----------
@@ -92,7 +97,7 @@ my_spot = random.choice(spots)
 tesla = library.find("vehicle.tesla.model3")
 tesla.set_attribute("role_name", "hero")
 car = world.spawn_actor(tesla, my_spot)
-car.set_simulate_physics(False)   # hold it in the air until the ground under it has loaded (big maps load in pieces)
+car.set_simulate_physics(False)   # hold until the ground streams in (large maps load in tiles)
 traffic = []
 frames = {}
 
@@ -129,9 +134,9 @@ crashed = []
 bumper = world.spawn_actor(library.find("sensor.other.collision"), carla.Transform(), attach_to=car)
 bumper.listen(lambda event: crashed.append((event.other_actor.id, event.other_actor.type_id)))
 def find_ground(spot):
-    """Height of the road at a spot, or None if that part of the map hasn't loaded yet.
-    Looks 1000 m up and down, because on big maps the spawn height can be off from the real road.
-    If there are several roads (like an overpass), it takes the one closest to the spawn height."""
+    """Road height under a spawn point, or None if that tile hasn't loaded.
+    Casts 1000 m up and down since spawn z can be far off on large maps; with stacked roads
+    (overpasses) it picks the one nearest the spawn height."""
     top = carla.Location(spot.location.x, spot.location.y, spot.location.z + 1000)
     bottom = carla.Location(spot.location.x, spot.location.y, spot.location.z - 1000)
     roads = [p.location.z for p in world.cast_ray(top, bottom) if str(p.label).split(".")[-1] in ("Roads", "RoadLines")]
@@ -139,13 +144,13 @@ def find_ground(spot):
         return None
     return min(roads, key=lambda z: abs(z - spot.location.z))
 
-# Wait for the road under the car to exist, then set it down and turn physics on
+# wait for the road to load, then drop the car onto it
 ground = None
 waited = False
 began = time.time()
 world.get_spectator().set_transform(carla.Transform(my_spot.location + carla.Location(z=3), my_spot.rotation))
 while ground is None and time.time() - began < 90:
-    world.wait_for_tick()     # normal mode while loading, the same way CARLA's own manual_control.py does it
+    world.wait_for_tick()     # async while loading, as CARLA's manual_control.py does
     ground = find_ground(my_spot)
     if ground is None:
         if not waited:
@@ -172,9 +177,7 @@ for _ in range(10):
 
 # ---------- navigation ----------
 def hidden_lane_change(route):
-    """True if the route slides sideways into another lane without saying so.
-    Each step of a route is about 2 meters forward. A real lane change moves about 3.5 meters sideways,
-    so anything over 1.5 meters sideways in one step is a hidden lane change."""
+    """True if the route shifts >1.5 m sideways in one ~2 m step (an unannounced lane change)."""
     for (a, _), (b, _) in zip(route, route[1:]):
         ahead = a.transform.get_forward_vector()
         dx = b.transform.location.x - a.transform.location.x
@@ -184,7 +187,7 @@ def hidden_lane_change(route):
     return False
 
 def new_goal(here):
-    """A destination the network can reach without changing lanes (it can't change lanes yet)."""
+    """Random destination reachable without lane changes (the network can't do them yet)."""
     for _ in range(200):
         goal = random.choice(spots).location
         route = planner.trace_route(here, goal)
@@ -228,11 +231,11 @@ smooth_steer = 0.0
 plan = None
 standing = nudge_frames = 0
 saves = nudges = hits = 0
-last_touch = 0.0         # last time the car was touching something
-last_thing = None        # what it was touching
+last_touch = 0.0         # time of last contact
+last_thing = None        # actor last touched
 saving = False
-armed = False            # stopped and let go of the brake, so the next press backs up
-teaching = False         # I took over, so my driving is being saved
+armed = False            # brake released at a stop: next brake press engages reverse
+teaching = False         # takeover active: my corrections are recorded
 gas_free = False
 takeovers = 0
 paused = 0.0
@@ -245,7 +248,7 @@ carla_time = my_time = 0.0
 count = 0
 
 def ease(amount):
-    """Same smoothness no matter what RATE is."""
+    """Per-frame smoothing factor, frame-rate independent (tuned at 60 fps)."""
     return 1 - (1 - amount) ** (60 / RATE)
 
 running = True
@@ -317,7 +320,7 @@ try:
         else:
             view.set_transform(CHASE)
 
-        # where am I on the route
+        # route progress
         here = car.get_transform()
         nearby = range(step, min(step + 15, len(route)))
         step = min(nearby, key=lambda i: route[i][0].transform.location.distance(here.location))
@@ -352,7 +355,7 @@ try:
             fsd = False
             teaching = True
             takeovers += 1
-            smooth_steer = pilot.steer       # no jerk when I grab it
+            smooth_steer = pilot.steer       # continue from the network's steering, no jerk
             crashed.clear()
             recorder.start(takeover=True)
             sound_off.play()
@@ -378,7 +381,7 @@ try:
             steer, target_speed, plan = pilot.drive(frames["eye"], speed, command, ease(0.25))
             fsd_meters += speed / RATE
 
-            # don't let it fall asleep when nothing is in the way
+            # SAFETY only: nudge it forward if it stalls on a clear road
             clear = SAFETY and (lead is None or gap > 10) and light > 15
             standing = standing + 1 if speed < 0.3 and clear else 0
             if standing > RATE * 3:
@@ -408,7 +411,7 @@ try:
                 brake = max(brake, 0.5)
             car.apply_control(carla.VehicleControl(throttle=gas, steer=steer, brake=brake))
         else:
-            # Auto reverse: stop, let go of the brake, press it again to back up. Gas goes forward again.
+            # auto reverse: at a stop, release and re-press the brake to reverse; gas returns to drive
             if speed > 1:
                 armed = False
             elif speed < 0.3 and my_brake < 0.1:
@@ -454,9 +457,8 @@ try:
                                 here.location.x, here.location.y, here.rotation.yaw)
             recorder.write()
         elif teaching and time.time() - paused > 3 and not crashed:
-            recorder.start(takeover=True)      # back to learning after a crash
-        # One crash = one hit. Still touching the same thing counts as the same crash.
-        # It's a new hit only if it's something different, or it was clear of everything for 1.5 seconds.
+            recorder.start(takeover=True)      # resume takeover recording 3 s after a crash
+        # a new hit needs a different actor or 1.5 s without contact, so one long scrape counts once
         if crashed:
             thing, name = crashed[-1]
             if fsd and (thing != last_thing or time.time() - last_touch > 1.5):
@@ -466,7 +468,7 @@ try:
             last_touch = time.time()
         crashed.clear()
 
-        # what the camera alone noticed
+        # the network's own detections (not simulator ground truth)
         sees = []
         if fsd and pilot.car is not None:
             sees.append(f"Sees car: {pilot.car * 3.28:.0f} ft")

@@ -1,4 +1,9 @@
-"""Trains brain.pt on my driving, my takeovers, and lane school. Run it after a drive: python -m driver.train"""
+"""Trains the camera network (models/brain.pt) on my driving, takeovers and lane school.
+
+python -m driver.train                     continue from models/brain.pt
+python -m driver.train --fresh             start from ImageNet ResNet-18 weights
+python -m driver.train --fresh --scratch   start from random weights
+"""
 import csv
 import os
 import sys
@@ -13,10 +18,10 @@ from driver.model import Brain, TIMES, TOP, BOTTOM, FAR
 from paths import MODELS, DRIVES, SCHOOL
 
 BATCH = 64
-NEWEST = 150000      # most pictures to train on at once
+NEWEST = 150000      # cap on lane-school pictures (newest kept)
 
 def load_rows():
-    """Read data.csv and split it into unbroken stretches of driving."""
+    """Read data/drives/data.csv, split into continuous segments (break on jumps, time gaps or new sessions)."""
     with open(DRIVES / "data.csv") as f:
         rows = list(csv.DictReader(f))
     drives, current = [], []
@@ -34,7 +39,7 @@ def load_rows():
     return drives
 
 def my_drives():
-    """My own driving, if there is any. The answer is where I actually went in the next 2 seconds."""
+    """Examples from my driving; the label is the path actually driven over the next 2 s."""
     if not os.path.exists(DRIVES / "data.csv"):
         return []
     out = []
@@ -47,14 +52,14 @@ def my_drives():
             dx, dy = np.interp(later, t, x) - r["x"], np.interp(later, t, y) - r["y"]
             yaw = np.radians(r["yaw"])
             path = np.column_stack([dx * np.cos(yaw) + dy * np.sin(yaw), -dx * np.sin(yaw) + dy * np.cos(yaw)])
-            # the 30-second chunk this picture belongs to, named by its session folder so the name never changes
+            # 30 s chunk keyed by session name, so the train/test split is stable across runs
             block = ("me", r["frame"].split("/")[0], int(r["time"] // 30))
             who = "takeover" if r["frame"].startswith("takeover") else "me"
             out.append((f"{DRIVES}/" + r["frame"], r["speed"], int(r["command"]), path, who, block, (r["car_gap"], r["light_gap"])))
     return out
 
 def school_drives():
-    """Lane pictures from school.py. The answer is only where the lane goes, not how fast to drive."""
+    """Lane-school examples. Labels are lane geometry only (no speed); see on_lane()."""
     if not os.path.exists(SCHOOL / "data.csv"):
         return []
     out = []
@@ -67,7 +72,7 @@ def school_drives():
     return out[-NEWEST:]
 
 def is_test_block(block):
-    """About 1 in 10 chunks is kept for testing. The same chunk is ALWAYS test, every run, so it's never trained on."""
+    """Deterministic ~10% holdout by hashed chunk, so test chunks are never trained on in any run."""
     return zlib.crc32(str(block).encode()) % 10 == 0
 
 def kind_of(speed, path):
@@ -79,7 +84,8 @@ def kind_of(speed, path):
     return "turning" if abs(path[3][1]) > 2 else "cruising"
 
 def on_lane(guess, lane):
-    """Each guessed point moved sideways onto the lane. Moving it forward or back would teach speed."""
+    """Target for lane-school loss: each predicted point moved sideways onto the lane, never along it,
+    so lane labels correct position without teaching speed."""
     zero = torch.zeros(len(guess), 1, 2, device=guess.device)
     far = torch.diff(torch.cat([zero, guess], 1), dim=1).norm(dim=2).cumsum(1)
     lane = torch.cat([zero, lane], 1)
@@ -91,7 +97,7 @@ def on_lane(guess, lane):
     start, end = lane.gather(1, spread - 1), lane.gather(1, spread)
     miss = start * (1 - part) + end * part - guess
     along = F.normalize(end - start, dim=2)
-    return guess + miss - (miss * along).sum(2, keepdim=True) * along     # only the sideways miss counts
+    return guess + miss - (miss * along).sum(2, keepdim=True) * along     # lateral component only
 
 def load_picture(name):
     picture = cv2.imread(name + "_front.jpg")
@@ -121,7 +127,7 @@ def train(rounds=12, steps=250, fresh=False, scratch=False):
     is_test = np.array([is_test_block(e[5]) for e in examples])
     learn, test = np.where(~is_test)[0], np.where(is_test)[0]
     if len(test) > 4000:
-        test = test[::int(np.ceil(len(test) / 4000))]     # same pictures every run, just fewer
+        test = test[::int(np.ceil(len(test) / 4000))]     # deterministic subsample
     print(f"training on {len(learn)} pictures, testing on {len(test)} ({int((~is_lane[test]).sum())} of them my driving):",
           ", ".join(f"{k} {(kinds == k).sum()}" for k in sorted(set(kinds))))
     print(f"with a car close ahead: {int(there[:, 0].sum())}, with a red light ahead: {int(there[:, 1].sum())}")
@@ -129,9 +135,9 @@ def train(rounds=12, steps=250, fresh=False, scratch=False):
     groups = np.array([f"{k}{int(a)}{int(b)}" for k, (a, b) in zip(kinds, there.tolist())])
     counts = {g: max((groups[learn] == g).sum(), 1) for g in set(groups)}
     chance = np.array([counts[g] ** -0.5 for g in groups[learn]])
-    chance *= np.array([4.0 if examples[i][4] == "takeover" else 1.0 for i in learn])     # takeovers matter most
+    chance *= np.array([4.0 if examples[i][4] == "takeover" else 1.0 for i in learn])     # takeovers fix its own mistakes
     school = is_lane[learn].numpy()
-    if school.any() and not school.all():      # half lane school, half my driving
+    if school.any() and not school.all():      # 50/50 lane school vs. my driving
         chance[school] *= 0.5 / chance[school].sum()
         chance[~school] *= 0.5 / chance[~school].sum()
     chance /= chance.sum()
@@ -141,7 +147,7 @@ def train(rounds=12, steps=250, fresh=False, scratch=False):
     if warm:
         brain.load_state_dict(torch.load(MODELS / "brain.pt", map_location=device))
         print("continuing from the last models/brain.pt")
-    # Continuing = small nudges, so it doesn't get knocked off what it already knows
+    # lower LR when fine-tuning, to avoid forgetting
     top = 3e-5 if warm else 3e-4
     optimizer = torch.optim.AdamW(brain.parameters(), lr=top, weight_decay=1e-3)
     plan = torch.optim.lr_scheduler.OneCycleLR(optimizer, max_lr=top, total_steps=rounds * steps,
@@ -154,7 +160,7 @@ def train(rounds=12, steps=250, fresh=False, scratch=False):
         return torch.from_numpy(np.stack(list(pool.map(load_picture, [names[i] for i in pick]))))
 
     def check():
-        """Score the network on the test pictures."""
+        """Per-example path error (m) and detections on the test set."""
         brain.eval()
         guesses, notices = [], []
         with torch.no_grad():
@@ -172,7 +178,7 @@ def train(rounds=12, steps=250, fresh=False, scratch=False):
     best = 999
     keep = None
     improved = False
-    if warm:     # the old brain has to be beaten, or brain.pt stays the same
+    if warm:     # baseline: brain.pt is only overwritten by a round that beats it
         miss, seen = check()
         best, keep = float(miss.mean()), (miss, seen)
         print(f"  before training: misses by {best:.2f} meters")
@@ -225,7 +231,7 @@ def train(rounds=12, steps=250, fresh=False, scratch=False):
     miss, seen = keep
     for kind in sorted(set(kinds[test])):
         print(f"  {kind}: {miss[kinds[test] == kind].mean():.2f} meters")
-    # Only my driving can have cars and red lights, so only test spotting there
+    # detection metrics on my driving only (lane school has no traffic and holds lights green)
     mine_test = ~is_lane[test]
     for n, what in enumerate(["cars ahead", "red lights"]):
         real = there[test][:, n] > 0

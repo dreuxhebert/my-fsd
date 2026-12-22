@@ -1,13 +1,16 @@
+"""Camera network: ResNet-18 features, one path head per navigation command, and car/red-light detection.
+Imported by driver.pilot and driver.train.
+"""
 import torch
 import torch.nn as nn
 from torchvision.models import resnet18, ResNet18_Weights
 
-TIMES = [0.5, 1.0, 1.5, 2.0]
-TOP, BOTTOM = 20, 220
-FAR = 40.0     # it only has to notice cars and red lights closer than this, in meters
+TIMES = [0.5, 1.0, 1.5, 2.0]     # s, predicted path points
+TOP, BOTTOM = 20, 220            # image rows fed to the network
+FAR = 40.0     # m; detection range that is trained
 
 class Brain(nn.Module):
-    """One set of eyes, three answers: where to drive, is there a car, is there a red light."""
+    """Shared image features with three outputs: path, car ahead, red light ahead."""
 
     def __init__(self, ready_made=True):
         super().__init__()
@@ -15,7 +18,7 @@ class Brain(nn.Module):
         eyes.avgpool = nn.Identity()
         eyes.fc = nn.Identity()
         self.eyes = eyes
-        # Keep a small grid instead of one average, so it knows WHERE things are in the picture
+        # 1x1 conv + flatten instead of global pooling, to keep where things are in the image
         self.squeeze = nn.Sequential(nn.Conv2d(512, 64, 1), nn.ReLU(), nn.Flatten(), nn.Linear(64 * 7 * 13, 512), nn.ReLU())
         self.feel = nn.Sequential(nn.Linear(1, 32), nn.ReLU())
         self.heads = nn.ModuleList([
@@ -31,5 +34,5 @@ class Brain(nn.Module):
         both = torch.cat([seen, self.feel(speed.view(-1, 1) / 10)], 1)
         answers = torch.stack([head(both) for head in self.heads], 1)
         path = answers[torch.arange(len(command)), command].view(-1, len(TIMES), 2) * 10
-        # notice: car there?, car distance, red light there?, red light distance
+        # notice: [car logit, car distance / FAR, red logit, red distance / FAR]
         return path, self.notice(seen)

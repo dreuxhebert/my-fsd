@@ -1,4 +1,4 @@
-"""Where everything lives, so the scripts work no matter which folder they're started from."""
+"""Project folders, resolved from this file's location so scripts work from any working directory."""
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent

@@ -1,13 +1,16 @@
+"""Traffic and route helpers: spawning traffic, stop points, lead-car and red-light gaps, safe speed.
+Imported by car.cockpit, coach.coach_env and exam.test.
+"""
 import math
 import random
 import carla
 import numpy as np
 
 def add_traffic(client, world, count, my_spot):
-    """Spawn other cars and let CARLA's traffic manager drive them."""
+    """Spawn traffic driven by CARLA's traffic manager."""
     manager = client.get_trafficmanager(8000)
     manager.set_global_distance_to_leading_vehicle(2.5)
-    manager.set_hybrid_physics_mode(True)   # cars far from me use cheap physics
+    manager.set_hybrid_physics_mode(True)   # cheap physics beyond 60 m keeps the sim fast
     manager.set_hybrid_physics_radius(60.0)
     kinds = [k for k in world.get_blueprint_library().filter("vehicle.*")
              if k.has_attribute("base_type") and k.get_attribute("base_type") == "car"]
@@ -24,7 +27,7 @@ def add_traffic(client, world, count, my_spot):
     return manager, added
 
 def load_lights(world):
-    """Every traffic light, with the spots where cars have to stop for it."""
+    """(light, stop point) for every traffic light stop waypoint."""
     stops = []
     for light in world.get_actors().filter("traffic.traffic_light*"):
         for w in light.get_stop_waypoints():
@@ -32,17 +35,17 @@ def load_lights(world):
     return stops
 
 def how_far(path):
-    """Distance along the route to each point."""
+    """Cumulative distance along the path."""
     hops = np.hypot(*np.diff(path, axis=0).T)
     return np.concatenate([[0], np.cumsum(hops)])
 
 def past_start(path, here):
-    """How far I am past (or before) the first route point, in meters."""
+    """Signed distance (m) of the ego past the first path point."""
     hop = path[1] - path[0]
     return float((np.array([here.location.x, here.location.y]) - path[0]) @ hop / max(np.hypot(*hop), 0.01))
 
 def find_lead(path, here, cars):
-    """The closest car sitting on my route. Returns (which car, gap in meters)."""
+    """Closest car on the route ahead: (index, bumper gap in m) or (None, 999)."""
     path = path[:30]
     along = how_far(path) - past_start(path, here)
     yaw = math.radians(here.rotation.yaw)
@@ -60,7 +63,7 @@ def find_lead(path, here, cars):
     return lead, best
 
 def red_light_gap(path, stops, red, here):
-    """Meters from my front bumper to the next red light on my route, or 999 if there isn't one."""
+    """Meters from the front bumper to the next stop point on the route whose light is in `red`, else 999."""
     path = path[:25]
     along = how_far(path) - past_start(path, here)
     best = 999
@@ -73,6 +76,6 @@ def red_light_gap(path, stops, red, here):
     return best
 
 def safe_speed(gap, their_speed, leave):
-    """Fastest I can go and still brake gently in time."""
+    """Max speed that can still stop `leave` m short of the gap at a comfortable 2.5 m/s^2."""
     room = max(gap - leave, 0)
     return math.sqrt(2 * 2.5 * room + their_speed ** 2) if gap > leave else 0.0

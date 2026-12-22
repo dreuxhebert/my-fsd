@@ -1,21 +1,12 @@
-"""Trains the coach by reinforcement learning, using PPO written out by hand.
+"""PPO training for the RL coach, with one headless CARLA server per worker process.
 
-python -m coach.coach_train                          30 minutes, 1 CARLA (a first check)
-python -m coach.coach_train --hours 8 --servers 4    overnight with 4 CARLAs
-python -m coach.coach_train --show                   also shows what the first CARLA's coach sees
-python -m coach.coach_train --fresh                  start over instead of continuing from coach.pt
+python -m coach.coach_train                          30 min, 1 server (smoke test)
+python -m coach.coach_train --hours 8 --servers 4    overnight run
+python -m coach.coach_train --show                   also display the top-down views
+python -m coach.coach_train --fresh                  ignore models/coach.pt and start from scratch
+python -m coach.coach_train --reset-best             resume, but reset the best score (after reward changes)
 
-It starts its own CARLAs (no window, no graphics) on ports 2000, 2010, 2020 ... Close cockpit.py first.
-Never trains in Town05, so the exam stays fair.
-
-How PPO works, in one round:
-  1. Collect: every CARLA drives STEPS steps with the current coach. For each step, save what it saw,
-     what it chose, how likely that choice was, the reward, and the coach's own guess of how good things looked.
-  2. Judge: for each step, work out the "advantage": did things turn out better or worse than the coach
-     guessed? (rewards that followed, counting soon ones more than far-off ones)
-  3. Learn: make choices with a good advantage more likely and bad ones less likely. "Proximal" means
-     it's only allowed to change each choice's chance a little (CLIP) per round, so one lucky
-     round can't wreck what it already knows.
+Servers use ports 2000, 2010, 2020, ...; close the cockpit first. Town05 is never used (held out for the exam).
 """
 import csv
 import multiprocessing as mp
@@ -30,18 +21,18 @@ from coach.coach_view import CHANNELS, SIZE, picture
 from coach.coach_env import worker
 from paths import MODELS, LOGS
 
-TOWNS = ["Town10HD", "Town03", "Town01", "Town02"]    # never Town05, that's the exam
-STEPS = 512          # steps per CARLA per round
-EPOCHS = 10          # passes over each round's data
+TOWNS = ["Town10HD", "Town03", "Town01", "Town02"]    # Town05 held out for the exam
+STEPS = 512          # rollout length per server
+EPOCHS = 10          # passes over each rollout
 BATCH = 256
 LEARNING_RATE = 1e-4
-GAMMA = 0.99         # how much a reward 1 step later counts (0.99 = about the next 10 seconds matter)
-LAMBDA = 0.9
-CLIP = 0.2           # each choice's chance can change at most 20% per round
-ENTROPY = 0.01       # small bonus for keeping some variety, so it keeps exploring
+GAMMA = 0.99         # ~10 s horizon at 0.1 s steps
+LAMBDA = 0.9         # GAE
+CLIP = 0.2           # PPO ratio clip
+ENTROPY = 0.01       # exploration bonus
 VALUE = 0.5
 MAX_GRAD = 0.5
-TARGET_KL = 0.03     # stop a round's learning early if the coach is changing too much
+TARGET_KL = 0.03     # early-stop epochs past this KL
 
 
 def arg(name, default):
@@ -49,7 +40,7 @@ def arg(name, default):
 
 
 def grid(obs, towns, steps):
-    """Every CARLA's view side by side (2 across), each with its town name, for watching or filming."""
+    """All servers' views tiled 2 across, labeled by town."""
     import cv2
     tiles = []
     for (view, _), town in zip(obs, towns):
@@ -71,7 +62,7 @@ def main():
     show = "--show" in sys.argv
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    # ---------- start the CARLAs ----------
+    # ---------- workers (one CARLA each) ----------
     pipes, towns = [], []
     for i in range(servers):
         mine, theirs = mp.Pipe()
@@ -86,7 +77,7 @@ def main():
         obs.append(o)
     print("all CARLAs ready\n")
 
-    # ---------- the coach ----------
+    # ---------- model ----------
     coach = Coach().to(device)
     optimizer = torch.optim.Adam(coach.parameters(), lr=LEARNING_RATE, eps=1e-5)
     total, best, rounds = 0, -1e9, 0
@@ -124,7 +115,7 @@ def main():
             round_began = time.time()
             ends = Counter()
 
-            # 1. collect
+            # rollout
             coach.eval()
             for t in range(STEPS):
                 v, m = batch(obs)
@@ -138,7 +129,7 @@ def main():
                     pipe.send(("step", controls[i]))
                 for i, pipe in enumerate(pipes):
                     kind, data = pipe.recv()
-                    if kind == "ready":                       # its CARLA crashed and restarted
+                    if kind == "ready":                       # worker restarted its CARLA; treat as episode end
                         new, reward, done, info = data, 0.0, True, {"end": "CARLA restarted", "meters": 0}
                     else:
                         new, reward, done, info = data
@@ -153,11 +144,11 @@ def main():
                 samples[t] = sample.cpu().numpy()
                 old_chance[t] = chance.cpu().numpy()
                 guesses[t] = guess.cpu().numpy()
-                if show and t % 2 == 0:             # every other step is plenty for watching
+                if show and t % 2 == 0:             # display cost adds up; every other step is enough
                     cv2.imshow("what the coach sees", grid(obs, towns, total + (t + 1) * n))
                     cv2.waitKey(1)
 
-            # 2. judge: advantage = how much better things went than the coach guessed
+            # GAE advantages and value targets
             with torch.no_grad():
                 last_guess = coach(*batch(obs))[1].cpu().numpy()
             advantage = np.zeros_like(rewards)
@@ -170,7 +161,7 @@ def main():
                 advantage[t] = carry
             targets = advantage + guesses
 
-            # 3. learn
+            # PPO update
             coach.train()
             flat = lambda a: a.reshape(STEPS * n, *a.shape[2:])
             f_views, f_numbers, f_samples = flat(views), flat(numbers), flat(samples)
@@ -191,7 +182,7 @@ def main():
                     ab, guess = coach(v, m)
                     dist = choices(ab)
                     new = dist.log_prob(s).sum(-1)
-                    ratio = torch.exp(new - old)               # how much more (or less) likely this choice is now
+                    ratio = torch.exp(new - old)
                     policy_loss = -torch.min(ratio * adv, ratio.clamp(1 - CLIP, 1 + CLIP) * adv).mean()
                     value_loss = ((guess - target) ** 2).mean()
                     variety = dist.entropy().sum(-1).mean()
@@ -201,12 +192,12 @@ def main():
                     torch.nn.utils.clip_grad_norm_(coach.parameters(), MAX_GRAD)
                     optimizer.step()
                     with torch.no_grad():
-                        changes.append(float(((ratio - 1) - torch.log(ratio)).mean()))
+                        changes.append(float(((ratio - 1) - torch.log(ratio)).mean()))     # approx KL
                 change = float(np.mean(changes))
                 if change > TARGET_KL:
                     break
 
-            # report and save
+            # log and checkpoint
             total += STEPS * n
             rounds += 1
             speed = STEPS * n / (time.time() - round_began)

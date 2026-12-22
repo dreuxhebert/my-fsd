@@ -1,3 +1,10 @@
+"""Watch the trained coach drive in a rendering CARLA (chase camera + its top-down view), optionally recording video.
+
+python -m coach.coach_watch                   models/coach_best.pt in Town03
+python -m coach.coach_watch --town Town05     in the held-out exam town
+  --latest  use models/coach.pt    --record  save an mp4 to videos/    --fast  don't pace to real time
+Needs a normal (not -nullrhi) CARLA running on port 2000.
+"""
 import math
 import sys
 import time
@@ -12,8 +19,7 @@ from coach.coach_view import picture
 from paths import MODELS, ROOT
 
 WIDTH, HEIGHT = 1280, 720
-TICK = 0.05            # the world moves 0.05 s per frame here (20 fps video). The coach still decides every 0.1 s,
-                       # exactly like in training, and its choice is held for 2 frames.
+TICK = 0.05            # 20 fps video; the coach still acts every 0.1 s as in training (action held 2 frames)
 
 
 def arg(name, default):
@@ -21,7 +27,7 @@ def arg(name, default):
 
 
 class WatchEnv(CoachEnv):
-    """The same world the coach trained in, but with graphics on."""
+    """CoachEnv with rendering on and a 0.05 s tick."""
     def settings(self, sync):
         s = self.world.get_settings()
         s.synchronous_mode = sync
@@ -31,8 +37,7 @@ class WatchEnv(CoachEnv):
 
 
 class TwoFrames:
-    """Stands in for the CARLA world inside the env, so every step of the coach (0.1 s) becomes 2 frames
-    (0.05 s each), drawing the screen after each one."""
+    """World proxy: each env tick advances 2 frames and calls `after` on each, keeping the 0.1 s control step."""
     def __init__(self, world, after):
         self.world = world
         self.after = after
@@ -53,7 +58,7 @@ def main():
     fast = "--fast" in sys.argv
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    # ---------- needs a normal CARLA ----------
+    # ---------- needs a rendering CARLA (headless training servers send no images) ----------
     client = carla.Client("localhost", 2000)
     client.set_timeout(5.0)
     try:
@@ -62,7 +67,7 @@ def main():
         sys.exit("No CARLA on port 2000. Start the normal one first (Windows + R: "
                  r"C:\CARLA\CarlaUE4.exe -windowed -ResX=320 -ResY=180), then run this again.")
 
-    # ---------- the coach ----------
+    # ---------- model ----------
     coach = Coach().to(device).eval()
     if "--latest" in sys.argv:
         coach.load_state_dict(torch.load(MODELS / "coach.pt", map_location=device)["coach"])
@@ -96,7 +101,7 @@ def main():
     label = f"{town}  (never trained here)" if town == "Town05" else town
 
     def draw(frame):
-        """After every frame: build the screen (3D view + top-down view + numbers), show it, record it."""
+        """Per frame: composite chase view, top-down view and HUD; display and optionally record."""
         began = time.time()
         while frame not in pictures and time.time() - began < 2:
             time.sleep(0.001)
@@ -129,7 +134,7 @@ def main():
         cv2.imshow("RL coach", screen)
         if cv2.waitKey(1) == 27:                 # Esc
             state["quit"] = True
-        if not fast:                             # play at real speed
+        if not fast:                             # pace to real time
             wait = TICK - (time.time() - state["last"])
             if wait > 0:
                 time.sleep(wait)
@@ -146,7 +151,7 @@ def main():
             numbers = torch.from_numpy(obs[1][None]).to(device)
             with torch.no_grad():
                 ab, _ = coach(view, numbers)
-            best_guess = ab[..., 0] / (ab[..., 0] + ab[..., 1])     # the middle of its choices, no random exploring
+            best_guess = ab[..., 0] / (ab[..., 0] + ab[..., 1])     # Beta mean: deterministic, no exploration noise
             obs, reward, done, info = env.step(to_controls(best_guess)[0].cpu().numpy())
             state["score"] += reward
             if done:

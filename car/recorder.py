@@ -1,3 +1,6 @@
+"""Records 4 cameras plus controls and pose to data/drives/ (one folder per session, rows in data.csv).
+Used by car.cockpit.
+"""
 import csv
 import os
 import threading
@@ -12,10 +15,10 @@ COLUMNS = ["frame", "steer", "gas", "brake", "speed", "command", "car_gap", "lig
            "x", "y", "yaw", "time"]
 
 class Recorder:
-    """Saves what the camera sees, plus what I was doing at that moment.
+    """Saves camera frames and driving state.
 
-    Rows wait 5 seconds before they're written. If I crash or miss a turn,
-    the waiting rows get thrown away, so the network never learns from them.
+    Rows are held 5 s before being written, so a crash or missed turn can discard
+    the lead-up before it reaches the training data.
     """
 
     def __init__(self):
@@ -56,7 +59,7 @@ class Recorder:
         self.write(wait=0)
 
     def camera(self, name):
-        """Makes the function CARLA calls for each picture from one camera."""
+        """CARLA sensor callback for one camera."""
         def see(image):
             if not self.on or self.now is None:
                 return
@@ -67,7 +70,7 @@ class Recorder:
         return see
 
     def save(self, frame, when):
-        """Saves one picture from every camera, plus one row of numbers."""
+        """Save one frame per camera plus one data row; only 1 in 5 frames while stationary."""
         now = self.now
         if now is None or len(self.latest) < len(CAMERAS):
             return

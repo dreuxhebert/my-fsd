@@ -1,3 +1,8 @@
+"""Lists recorded drive sessions, or removes one (rows and pictures; data.csv is backed up first).
+
+python -m car.tidy             list sessions
+python -m car.tidy <session>   remove a session
+"""
 import csv
 import os
 import shutil

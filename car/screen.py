@@ -1,3 +1,6 @@
+"""The in-car FSD screen (3D lane/car view plus navigation map), drawn with pygame and warped onto the dashboard.
+Used by car.cockpit.
+"""
 import math
 import cv2
 import numpy as np
@@ -37,8 +40,7 @@ def project(spots, wide, up=0.0):
     zoom = 330 + (wide - 340) * 0.2
     return np.column_stack([wide / 2 + zoom * spots[:, 1] / depth, 300 + zoom * down / depth])
 
-# Car shape, from the back to the front. Each row is one slice:
-# position, body width, body height, roof width, roof height
+# car mesh as slices from back to front: x, body half-width, body height, roof half-width, roof height
 SLICES = np.array([
     [-2.35, 0.76, 0.90, 0.66, 0.95],
     [-2.05, 0.88, 0.98, 0.74, 1.08],
@@ -54,7 +56,7 @@ GLASS = (38, 42, 52)
 LIGHT = np.array([-0.45, -0.35, 0.82])
 
 def build_car():
-    """Turn the slices into a list of 3D faces: (corners, part)."""
+    """Slices -> 3D faces as (corners, outward normal, part)."""
     faces = []
     for n in range(len(SLICES) - 1):
         a, b = SLICES[n], SLICES[n + 1]
@@ -88,7 +90,7 @@ def build_car():
     return ready
 
 CAR = build_car()
-# The same faces packed into arrays, so numpy can move the whole car at once
+# faces packed into flat arrays so the whole car transforms in one numpy op
 COUNTS = [len(corners) for corners, _, _ in CAR]
 POINTS = np.vstack([corners for corners, _, _ in CAR])
 FACING = np.array([facing for _, facing, _ in CAR])
@@ -125,7 +127,7 @@ def draw_car_view(wide, here, lanes, cars, path, plan, speed, fsd, braking, lead
     for p, q in zip(project(start[keep], wide).tolist(), project(end[keep], wide).tolist()):
         pygame.draw.line(vis, (150, 152, 160), p, q, 2)
     if plan is not None or len(path) > 1:
-        # blue line: the network's own plan if it makes one, otherwise the route
+        # the network's plan when available, otherwise the route
         line = np.vstack([[0.0, 0.0], plan]) if plan is not None else to_car(path[:25], here)
         line = line[line[:, 0] > -2]
         if len(line) > 1:

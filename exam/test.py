@@ -1,11 +1,9 @@
-"""The exam: FSD drives the same 20 trips in the test town by itself, and the simulator grades it.
+"""The exam: the camera network drives 20 fixed trips in held-out Town05 with traffic, graded by the simulator.
 
-python -m exam.test            run the exam (about 20 to 40 minutes)
-python -m exam.test --watch    same, but CARLA's window follows the car so you can watch
+python -m exam.test            run the exam (20-40 min)
+python -m exam.test --watch    spectator camera follows the car
 
-No window, no controller, no takeovers. Close cockpit.py first.
-The trips are picked once and saved in test_trips.json, so every run is the same exam.
-Results are added to test_results.csv, one line per run.
+Close the cockpit first. Trips are cached in exam/test_trips.json; results append to logs/test_results.csv.
 """
 import json
 import math
@@ -21,13 +19,13 @@ from paths import MODELS, LOGS, EXAM
 sys.path.append(r"C:\CARLA\PythonAPI\carla")
 from agents.navigation.global_route_planner import GlobalRoutePlanner
 
-TOWN = "Town05"        # the test town. Never record, take over or run lane school here
+TOWN = "Town05"        # held out: never record, take over or run lane school here
 TRIPS = 20
 TRAFFIC = 15
-SEED = 5               # same traffic every run, so runs are fair to compare
-STEP = 0.05            # seconds of driving per frame
-LANE_EXIT = 1.5        # meters off the middle of the lane that counts as leaving it
-VERSION = 2            # bump when the way trips are picked changes, so test_trips.json gets re-picked
+SEED = 5               # same traffic every run, for comparable results
+STEP = 0.05            # s per frame
+LANE_EXIT = 1.5        # m from lane center that counts as a lane exit
+VERSION = 2            # bump when trip selection changes to re-pick test_trips.json
 WATCH = "--watch" in sys.argv
 
 # ---------- connect and load the test town ----------
@@ -60,7 +58,7 @@ stops = load_lights(world)
 
 # ---------- the 20 trips ----------
 def hidden_lane_change(route):
-    """Same check as cockpit.py: the route slides over 1.5 m sideways in one step."""
+    """True if the route shifts >1.5 m sideways in one ~2 m step (an unannounced lane change). Same as car.cockpit."""
     for (a, _), (b, _) in zip(route, route[1:]):
         ahead = a.transform.get_forward_vector()
         dx = b.transform.location.x - a.transform.location.x
@@ -70,8 +68,7 @@ def hidden_lane_change(route):
     return False
 
 def good_route(route, start):
-    """300 m to 1 km, no lane changes (the network can't do them yet), and the route has to begin
-    right where the car is parked, in the same lane, pointing the same way."""
+    """300 m-1 km, no lane changes (not supported yet), and starting at the spawn point in the same lane and direction."""
     if not (150 <= len(route) <= 500):
         return False
     first = route[0][0].transform
@@ -124,7 +121,7 @@ lock_step(True)
 manager.set_synchronous_mode(True)
 
 def tick():
-    """Move the world one frame and return that frame's picture (RGB)."""
+    """Advance one frame and return its camera image (RGB)."""
     frame = world.tick()
     began = time.time()
     while frame not in pictures:
@@ -138,7 +135,7 @@ def tick():
     return raw[:, :, 2::-1].copy()
 
 def stop_ahead(path, here):
-    """The next traffic-light stop spot on my route (any color): (which one, meters to it), or (None, 999)."""
+    """Next stop point on the route, any light color: (index, meters to it) or (None, 999)."""
     path = path[:25]
     if len(path) < 2:
         return None, 999
@@ -153,14 +150,14 @@ def stop_ahead(path, here):
     return best, gap_best
 
 def side_offset(waypoint, here):
-    """Meters left or right of the middle of the lane."""
+    """Signed lateral offset (m) from the lane center."""
     ahead = waypoint.transform.get_forward_vector()
     dx = here.location.x - waypoint.transform.location.x
     dy = here.location.y - waypoint.transform.location.y
     return ahead.x * dy - ahead.y * dx
 
 def place_car(spot):
-    """Put the car at a trip's start, waiting for other cars to clear the spot first."""
+    """Teleport to the trip start once nearby traffic has cleared."""
     for _ in range(int(10 / STEP)):
         near = [a for a in world.get_actors().filter("vehicle.*")
                 if a.id != car.id and a.get_location().distance(spot.location) < 8]
@@ -175,12 +172,12 @@ def place_car(spot):
     crashed.clear()
 
 def drive_trip(trip):
-    """FSD drives one trip. Returns what happened."""
+    """Drive one trip; returns its outcome and stats."""
     start, goal = spots[trip["start"]], spots[trip["goal"]].location
     place_car(start)
     route = planner.trace_route(start.location, goal)
     length = len(route) * 2.0
-    limit = length / 4 + 60          # averaging under 9 mph, lights included, is too slow
+    limit = length / 4 + 60          # fail below ~9 mph average, lights included
     pilot.steer = 0.0
     pilot.sure = {"car": 0.0, "red": 0.0}
     step = frames = still = 0
@@ -188,7 +185,7 @@ def drive_trip(trip):
     lane_exits = red_runs = 0
     out_of_lane = False
     last_stop, last_gap, last_red = None, 999, False
-    smooth = 1 - (1 - 0.25) ** (STEP * 60)    # same steering smoothness as the cockpit
+    smooth = 1 - (1 - 0.25) ** (STEP * 60)    # match the cockpit's steering smoothing
     picture = tick()
     result = "too slow"
     here = car.get_transform()
@@ -214,7 +211,7 @@ def drive_trip(trip):
             result = "lost the route"
             break
 
-        # left the lane? counts once until it's back near the middle
+        # lane exit, counted once until back within 0.8 m of center
         side = abs(side_offset(route[step][0], here))
         if side > LANE_EXIT and not out_of_lane:
             lane_exits += 1
@@ -222,7 +219,7 @@ def drive_trip(trip):
         elif side < 0.8:
             out_of_lane = False
 
-        # ran a red? the stop spot it was about to reach is now behind it, and that light was red
+        # red run: passed the stop point it was approaching (<3 m away) while that light was red
         path = np.array([[p[0].transform.location.x, p[0].transform.location.y] for p in route[step:step + 100]])
         stop, gap = stop_ahead(path, here)
         if last_stop is not None and stop != last_stop and last_gap < 3 and last_red and speed > 1.0:
@@ -233,8 +230,8 @@ def drive_trip(trip):
             red_now = False
         last_stop, last_gap, last_red = stop, gap, red_now
 
-        # stuck? stopped 20 seconds with no red light close ahead (cars ahead count as stuck too, the
-        # traffic manager's cars always move eventually)
+        # stuck: 20 s stationary when not at a red; waiting behind traffic counts, since
+        # traffic-manager cars always move eventually
         waiting_at_red = stop is not None and gap < 15 and red_now
         still = still + 1 if speed < 0.3 and not waiting_at_red else 0
         if still * STEP > 20:

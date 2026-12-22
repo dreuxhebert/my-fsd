@@ -1,10 +1,9 @@
-"""Lane school: the network steers, gets put back in the middle of the lane, trains, and goes again.
-
-It only learns WHERE the lane is. Stopping, following cars and speed come from my own driving.
+"""Lane school (DAgger-style): the network drives, the lane expert corrects drifts, every frame gets a lane label,
+then it retrains. Only lane position is learned here; speed, stopping and following come from my driving.
 
 python -m driver.school                 2 laps of drive + train
-python -m driver.school --hours 2       keeps going for 2 hours
-python -m driver.school --town Town03   drives in Town03 instead of TOWN below
+python -m driver.school --hours 2       keep going for 2 hours
+python -m driver.school --town Town03   use Town03 instead of TOWN
 """
 import csv
 import math
@@ -24,15 +23,15 @@ sys.path.append(r"C:\CARLA\PythonAPI\carla")
 from agents.navigation.global_route_planner import GlobalRoutePlanner
 
 CARLA_EXE = r"C:\CARLA\CarlaUE4.exe"
-STEP = 0.05            # seconds of driving per frame
-PICTURES = 6000        # how many to save each lap (10 minutes of driving)
-TOWN = "Town10HD"      # Town01 to Town05 or Town10HD. Never use your test town here
+STEP = 0.05            # s per frame
+PICTURES = 6000        # saved per lap (~10 min of driving)
+TOWN = "Town10HD"      # never the exam town (Town05)
 if "--town" in sys.argv:
     TOWN = sys.argv[sys.argv.index("--town") + 1]
 COLUMNS = ["frame", "speed", "command"] + [f"p{i}" for i in range(16)]
 
 def connect():
-    """Connect to CARLA, and start it if it isn't running."""
+    """Connect to CARLA, launching it if it isn't running."""
     client = carla.Client("localhost", 2000)
     client.set_timeout(20.0)
     try:
@@ -45,9 +44,7 @@ def connect():
     return client
 
 def hidden_lane_change(route):
-    """True if the route slides sideways into another lane without saying so.
-    Each step of a route is about 2 meters forward. A real lane change moves about 3.5 meters sideways,
-    so anything over 1.5 meters sideways in one step is a hidden lane change."""
+    """True if the route shifts >1.5 m sideways in one ~2 m step (an unannounced lane change)."""
     for (a, _), (b, _) in zip(route, route[1:]):
         ahead = a.transform.get_forward_vector()
         dx = b.transform.location.x - a.transform.location.x
@@ -72,7 +69,7 @@ class School:
         self.map = self.world.get_map()
         self.spots = self.map.get_spawn_points()
         self.planner = GlobalRoutePlanner(self.map, 2.0)
-        # Lights don't matter in lane school, so hold them all green
+        # lights held green: lane school only teaches lane position
         for light in self.world.get_actors().filter("traffic.traffic_light*"):
             light.set_state(carla.TrafficLightState.Green)
         self.world.freeze_all_traffic_lights(True)
@@ -110,7 +107,7 @@ class School:
             print("cleanup:", problem)
 
     def tick(self):
-        """Move the world one frame and return the matching picture (RGB)."""
+        """Advance one frame and return its camera image (RGB)."""
         frame = self.world.tick()
         began = time.time()
         while frame not in self.pictures:
@@ -123,7 +120,7 @@ class School:
         return raw[:, :, 2::-1].copy()
 
     def new_trip(self):
-        """Put the car somewhere empty with a new route."""
+        """Teleport to a random spawn point with a new lane-change-free route."""
         for _ in range(200):
             spot = random.choice(self.spots)
             route = self.planner.trace_route(spot.location, random.choice(self.spots).location)
@@ -139,7 +136,7 @@ class School:
         return points, [p[1].value for p in route]
 
     def lap(self, pilot, writer, session):
-        """Drive until enough pictures are saved. pilot=None means the lane teacher steers the whole lap."""
+        """Drive until PICTURES are saved. pilot=None: the expert drives the whole lap, weaving deliberately."""
         os.makedirs(os.path.join(SCHOOL, session), exist_ok=True)
         stats = {"meters": 0.0, "drifted": 0, "crashed": 0, "trips": 0}
         saved = count = 0
@@ -184,7 +181,7 @@ class School:
                 old = pilot.steer
                 _, _, plan = pilot.drive(picture, speed, command, 0.4)
                 steering = follow_path(plan, speed)[0] is not None
-                if not steering:           # it wants to stop, so there's no steering to test
+                if not steering:           # network wants to stop: nothing to evaluate, expert steers
                     pilot.steer = old + (right_steer - old) * 0.4
                 if lost > 1.4 or turned > 40 and lost > 0.7:
                     if helping == 0:
@@ -198,18 +195,18 @@ class School:
                 steer += (right_steer - steer) * 0.5
                 if pilot:
                     pilot.steer = steer
-                else:                  # weave on purpose, so it sees how to recover
+                else:                  # deliberate weaving so the data contains recoveries
                     if random.random() < STEP / 3:
                         weave = random.uniform(-0.16, 0.16)
                     weave *= 0.94
             else:
                 steer = pilot.steer
-                if steering:               # no credit when it wasn't really steering
+                if steering:               # only score distance the network actually steered
                     stats["meters"] += speed * STEP
             gas, brake = pedals(target, speed)
             self.car.apply_control(carla.VehicleControl(throttle=gas, steer=float(np.clip(steer + weave, -1, 1)), brake=brake))
 
-            # Save the picture with where the lane really goes, no matter who was steering
+            # label with the expert's lane regardless of who steered (DAgger-style)
             count += 1
             if count % 2 == 0 and speed > 0.5:
                 name = f"{session}/{count}"
@@ -224,7 +221,7 @@ class School:
         return stats
 
 def run_lap(network, session):
-    """One lap of driving. Reconnects and tries again if CARLA has a problem."""
+    """One lap; reconnects and retries on CARLA errors."""
     os.makedirs(SCHOOL, exist_ok=True)
     for attempt in range(4):
         school = None

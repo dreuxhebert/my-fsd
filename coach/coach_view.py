@@ -1,16 +1,19 @@
+"""The coach's Roach-style bird's-eye view, rasterized from the map instead of rendered by CARLA (so servers can run -nullrhi).
+Imported by the other coach modules; not run directly.
+"""
 import math
 import cv2
 import numpy as np
 
-SIZE = 128        # pixels across
-PPM = 4.0         # pixels per meter, so the view is 32 m wide
-EGO_ROW = 24      # the car sits 24 pixels (6 m) above the bottom, so it sees 26 m ahead
-CHANNELS = 9
+SIZE = 128        # pixels
+PPM = 4.0         # pixels per meter (32 m wide)
+EGO_ROW = 24      # ego 6 m above the bottom edge, 26 m visible ahead
+CHANNELS = 9      # road, lane lines, route, cars now/-0.5 s/-1 s, red/yellow/green stop lines
 
 
 class TownView:
     def __init__(self, world_map):
-        """Draw the whole town's roads and lane lines once, as two big pictures. Each step just cuts out a piece."""
+        """Rasterize the town's roads and lane lines once; each step only crops and rotates a patch."""
         points = world_map.generate_waypoints(1.0)
         xs = [w.transform.location.x for w in points]
         ys = [w.transform.location.y for w in points]
@@ -25,29 +28,32 @@ class TownView:
                 a, b = self.pixel(w.transform.location), self.pixel(n.transform.location)
                 cv2.line(self.road, a, b, 255, max(1, int(round(w.lane_width * PPM))))
                 if w.is_junction:
-                    continue        # no lane lines in the middle of intersections
+                    continue        # no lane lines inside junctions
                 for side in (-half, half):
                     cv2.line(self.lines, self.pixel(w.transform.location, w.transform.get_right_vector(), side),
                              self.pixel(n.transform.location, n.transform.get_right_vector(), side), 255, 1)
 
     def pixel(self, location, right=None, side=0.0):
-        """A spot in the world (optionally moved sideways) as a pixel in the big town pictures."""
+        """World location, optionally offset sideways, to a pixel in the town rasters."""
         x, y = location.x, location.y
         if right is not None:
             x, y = x + right.x * side, y + right.y * side
         return int(round((x - self.x0) * PPM)), int(round((y - self.y0) * PPM))
 
     def draw(self, here, route, cars, lights):
-        """here: the car's carla.Transform
-        route: Nx2 array of route points (world x, y)
-        cars: 3 lists (now, 0.5 s ago, 1 s ago) of 4x2 corner arrays (world x, y)
-        lights: list of (4x2 corners of the stop line, state) with state 0 red, 1 yellow, 2 green"""
+        """Render the ego-centric view.
+
+        here: ego carla.Transform
+        route: Nx2 world points
+        cars: 3 lists (now, -0.5 s, -1 s) of 4x2 world corner arrays
+        lights: (4x2 stop-line corners, state) with state 0 red, 1 yellow, 2 green
+        """
         view = np.zeros((CHANNELS, SIZE, SIZE), np.uint8)
         ex, ey = here.location.x, here.location.y
         yaw = math.radians(here.rotation.yaw)
         c, s = math.cos(yaw), math.sin(yaw)
 
-        # road and lane lines: cut the piece around the car out of the big pictures, turned so the car points up
+        # crop the prerendered rasters, rotated so the ego points up
         rx, ry = (ex - self.x0) * PPM, (ey - self.y0) * PPM
         turn = np.array([[-s, c, SIZE / 2 + s * rx - c * ry],
                          [-c, -s, SIZE - EGO_ROW + c * rx + s * ry]], np.float32)
@@ -55,7 +61,7 @@ class TownView:
         view[1] = cv2.warpAffine(self.lines, turn, (SIZE, SIZE), flags=cv2.INTER_NEAREST)
 
         def to_view(points):
-            """World x, y points to pixels in this view."""
+            """World (x, y) to view pixels."""
             dx, dy = points[..., 0] - ex, points[..., 1] - ey
             ahead = dx * c + dy * s
             right = -dx * s + dy * c
@@ -72,7 +78,7 @@ class TownView:
 
 
 def box_corners(transform, extent):
-    """The 4 corners (world x, y) of a car seen from above."""
+    """Ground-plane corners (world x, y) of a vehicle bounding box."""
     yaw = math.radians(transform.rotation.yaw)
     fx, fy = math.cos(yaw), math.sin(yaw)
     x, y = transform.location.x, transform.location.y
@@ -83,7 +89,7 @@ def box_corners(transform, extent):
 
 
 def picture(view, scale=4):
-    """A colored picture of the view, for watching. Not used for training."""
+    """Color rendering of a view, for display only."""
     out = np.zeros((SIZE, SIZE, 3), np.uint8)
     out[view[0] > 0] = (60, 60, 60)
     out[view[2] > 0] = (140, 90, 30)
