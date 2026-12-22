@@ -22,17 +22,17 @@ from coach.coach_env import worker
 from paths import MODELS, LOGS
 
 TOWNS = ["Town10HD", "Town03", "Town01", "Town02"]    # Town05 held out for the exam
-STEPS = 512          # rollout length per server
+STEPS = 2048          # rollout length per server
 EPOCHS = 10          # passes over each rollout
 BATCH = 256
-LEARNING_RATE = 1e-4
+LEARNING_RATE = 1e-5
 GAMMA = 0.99         # ~10 s horizon at 0.1 s steps
 LAMBDA = 0.9         # GAE
 CLIP = 0.2           # PPO ratio clip
 ENTROPY = 0.01       # exploration bonus
 VALUE = 0.5
 MAX_GRAD = 0.5
-TARGET_KL = 0.03     # early-stop epochs past this KL
+TARGET_KL = 0.015     # early-stop epochs past this KL
 
 
 def arg(name, default):
@@ -85,11 +85,20 @@ def main():
         saved = torch.load(MODELS / "coach.pt", map_location=device)
         coach.load_state_dict(saved["coach"])
         optimizer.load_state_dict(saved["optimizer"])
+
+        for group in optimizer.param_groups:
+            group["lr"] = LEARNING_RATE      # the checkpoint restores the old rate otherwise
+
         total, best, rounds = saved["steps"], saved["best"], saved["rounds"]
         print(f"continuing from models/coach.pt: {total} steps so far ({total * 0.1 / 3600:.1f} hours of driving)")
         if "--reset-best" in sys.argv:
             best = -1e9
             print("best score reset (the scoring rules changed)")
+
+        if "--from-best" in sys.argv:
+            coach.load_state_dict(torch.load(MODELS / "coach_best.pt", map_location=device))
+            optimizer = torch.optim.Adam(coach.parameters(), lr=LEARNING_RATE, eps=1e-5)
+            print("using the weights from models/coach_best.pt")
 
     n = len(pipes)
     views = np.zeros((STEPS, n, CHANNELS, SIZE, SIZE), np.uint8)

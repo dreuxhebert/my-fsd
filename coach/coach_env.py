@@ -10,7 +10,7 @@ from collections import deque
 import carla
 import numpy as np
 from coach.coach_view import TownView, box_corners
-from car.traffic import find_lead, red_light_gap, safe_speed
+from car.traffic import find_lead, red_light_gap, safe_speed, stop_waypoints
 sys.path.append(r"C:\CARLA\PythonAPI\carla")
 from agents.navigation.global_route_planner import GlobalRoutePlanner
 
@@ -74,7 +74,7 @@ class CoachEnv:
         # stop lines: (light, center for distance checks, corners for drawing)
         self.stops = []
         for light in self.world.get_actors().filter("traffic.traffic_light*"):
-            for w in light.get_stop_waypoints():
+            for w in stop_waypoints(light):
                 loc, r = w.transform.location, w.transform.get_right_vector()
                 f = w.transform.get_forward_vector()
                 half = w.lane_width / 2

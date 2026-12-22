@@ -26,11 +26,25 @@ def add_traffic(client, world, count, my_spot):
     print("added", len(added), "cars")
     return manager, added
 
+def stop_waypoints(light):
+
+    """The light's stop waypoints, advanced to the junction edge. CARLA's own sit several meters
+    before the painted line; scenario_runner and Roach correct them the same way."""
+    out = []
+    for w in light.get_stop_waypoints():
+        for _ in range(100):               # 50 m cap
+            ahead = w.next(0.5)
+            if w.is_junction or not ahead or ahead[0].is_junction:
+                break
+            w = ahead[0]
+        out.append(w)
+    return out
+
 def load_lights(world):
     """(light, stop point) for every traffic light stop waypoint."""
     stops = []
     for light in world.get_actors().filter("traffic.traffic_light*"):
-        for w in light.get_stop_waypoints():
+        for w in stop_waypoints(light):
             stops.append((light, np.array([w.transform.location.x, w.transform.location.y])))
     return stops
 
