@@ -12,6 +12,7 @@ import carla
 import numpy as np
 import pygame
 from driver.pilot import Pilot
+from car.cameras import attach, to_rgb, MOUNTS
 from car.recorder import Recorder
 from car.traffic import add_traffic, load_lights, find_lead, red_light_gap, safe_speed
 from car.screen import SIZES, load_lanes, draw_screen, put_in_car
@@ -101,35 +102,24 @@ car.set_simulate_physics(False)   # hold until the ground streams in (large maps
 traffic = []
 frames = {}
 
-def to_rgb(image):
-    raw = np.frombuffer(image.raw_data, dtype=np.uint8).reshape(image.height, image.width, 4)
-    return raw[:, :, 2::-1].copy()
-
-def see(image):
-    frames["eye"] = to_rgb(image)
-
 def show(image):
     frames["view"] = to_rgb(image)
 
-def make_camera(width, height, place, tick, callback, yaw=0, pitch=0, fov=90):
-    kind = library.find("sensor.camera.rgb")
-    kind.set_attribute("image_size_x", str(width))
-    kind.set_attribute("image_size_y", str(height))
-    kind.set_attribute("sensor_tick", str(tick))
-    kind.set_attribute("fov", str(fov))
-    camera = world.spawn_actor(kind, carla.Transform(place, carla.Rotation(yaw=yaw, pitch=pitch)), attach_to=car)
-    camera.listen(callback)
-    return camera
+kind = library.find("sensor.camera.rgb")
+kind.set_attribute("image_size_x", str(WIDTH))
+kind.set_attribute("image_size_y", str(HEIGHT))
+view = world.spawn_actor(kind, carla.Transform(SEAT), attach_to=car)
+view.listen(show)
 
-eye = make_camera(400, 240, carla.Location(x=1.5, z=1.6), 0.05, see)
-view = make_camera(WIDTH, HEIGHT, SEAT, 0.0, show)
+# the 4 car cameras feed both FSD and the recorder
 recorder = Recorder()
-rec_eyes = [
-    make_camera(400, 240, carla.Location(x=0.4, y=-1.1, z=1.3), 0.1, recorder.camera("left"), yaw=-80, pitch=-5, fov=100),
-    make_camera(400, 240, carla.Location(x=0.4, y=1.1, z=1.3), 0.1, recorder.camera("right"), yaw=80, pitch=-5, fov=100),
-    make_camera(400, 240, carla.Location(x=-2.2, z=1.4), 0.1, recorder.camera("back"), yaw=180, pitch=-5, fov=100),
-    make_camera(400, 240, carla.Location(x=1.5, z=1.6), 0.1, recorder.camera("front")),
-]
+savers = {name: recorder.camera(name) for name in MOUNTS}
+
+def see(name, image):
+    frames[name] = to_rgb(image)
+    savers[name](image)
+
+eyes = attach(world, car, see, tick=0.1)
 crashed = []
 bumper = world.spawn_actor(library.find("sensor.other.collision"), carla.Transform(), attach_to=car)
 bumper.listen(lambda event: crashed.append((event.other_actor.id, event.other_actor.type_id)))
@@ -341,7 +331,7 @@ try:
         command = turns[0] if turns else 0
 
         # FSD on and off
-        if toggle and pilot and "eye" in frames:
+        if toggle and pilot and all(name in frames for name in MOUNTS):
             fsd = not fsd
             reverse = gas_free = False
             if fsd:
@@ -378,7 +368,7 @@ try:
         status = NAMES[command]
         plan = None
         if fsd:
-            steer, target_speed, plan = pilot.drive(frames["eye"], speed, command, ease(0.25))
+            steer, target_speed, plan = pilot.drive({name: frames[name] for name in MOUNTS}, speed, command, ease(0.25))
             fsd_meters += speed / RATE
 
             # SAFETY only: nudge it forward if it stalls on a clear road
@@ -522,7 +512,7 @@ finally:
                 f.write("when,miles,takeovers,hits,miles per takeover\n")
             f.write(f"{time.strftime('%m-%d %H:%M')},{miles:.2f},{takeovers},{hits},{miles / max(takeovers, 1):.2f}\n")
     print("total saved:", recorder.saved, "pictures")
-    for sensor in [eye, view, bumper] + rec_eyes:
+    for sensor in [view, bumper] + eyes:
         sensor.stop()
         sensor.destroy()
     client.apply_batch([carla.command.DestroyActor(a) for a in traffic])

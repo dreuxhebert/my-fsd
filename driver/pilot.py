@@ -1,10 +1,10 @@
 """Turns the camera network's predicted path into steering (pure pursuit) and pedals.
-Imported by car.cockpit, driver.school and exam.test.
+Imported by car.cockpit and exam.test.
 """
 import math
 import numpy as np
 import torch
-from driver.model import Brain, TOP, BOTTOM, FAR
+from driver.model import Brain, FAR, views
 from paths import MODELS
 
 WHEELBASE = 2.9      # m
@@ -44,21 +44,23 @@ def pedals(target_speed, speed):
     return gas, brake
 
 class Pilot:
-    """Runs a trained Brain: camera image, speed and command -> steering, target speed, path."""
+    """Runs a trained Brain: camera images, speed and command -> steering, target speed, path."""
 
     def __init__(self, file=MODELS / "brain.pt"):
-        self.size = (400, 240)
         self.car = self.red = None      # detected distance in m, or None
         self.sure = {"car": 0.0, "red": 0.0}
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.brain = Brain(ready_made=False)
-        self.brain.load_state_dict(torch.load(file, map_location=self.device))
+        try:
+            self.brain.load_state_dict(torch.load(file, map_location=self.device))
+        except RuntimeError:
+            raise SystemExit("models/brain.pt is the old front-camera network. Run python -m driver.train --fresh first.")
         self.brain.to(self.device).eval()
         self.steer = 0.0
 
-    def drive(self, picture, speed, command, smooth):
-        """Returns (steering, target speed, predicted path)."""
-        x = torch.from_numpy(picture[TOP:BOTTOM].copy()).permute(2, 0, 1)[None].to(self.device)
+    def drive(self, pictures, speed, command, smooth):
+        """pictures: 800x480 RGB by camera name. Returns (steering, target speed, predicted path)."""
+        x = torch.from_numpy(views(pictures))[None].to(self.device)
         now = torch.tensor([speed], dtype=torch.float32, device=self.device)
         order = torch.tensor([command], device=self.device)
         with torch.no_grad():

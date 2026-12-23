@@ -14,6 +14,7 @@ import time
 import carla
 import numpy as np
 from driver.pilot import Pilot, pedals
+from car.cameras import attach, to_rgb, MOUNTS
 from car.traffic import add_traffic, load_lights, how_far, past_start
 from paths import MODELS, LOGS, EXAM
 sys.path.append(r"C:\CARLA\PythonAPI\carla")
@@ -104,12 +105,8 @@ pilot = Pilot()
 tesla = library.find("vehicle.tesla.model3")
 tesla.set_attribute("role_name", "hero")
 car = world.spawn_actor(tesla, spots[trips[0]["start"]])
-kind = library.find("sensor.camera.rgb")
-kind.set_attribute("image_size_x", "400")
-kind.set_attribute("image_size_y", "240")
-pictures = {}
-eye = world.spawn_actor(kind, carla.Transform(carla.Location(x=1.5, z=1.6)), attach_to=car)
-eye.listen(lambda image: pictures.__setitem__(image.frame, image))
+pictures = {name: {} for name in MOUNTS}
+eyes = attach(world, car, lambda name, image: pictures[name].__setitem__(image.frame, image))
 crashed = []
 bumper = world.spawn_actor(library.find("sensor.other.collision"), carla.Transform(), attach_to=car)
 bumper.listen(lambda event: crashed.append(event.other_actor.type_id))
@@ -121,18 +118,19 @@ lock_step(True)
 manager.set_synchronous_mode(True)
 
 def tick():
-    """Advance one frame and return its camera image (RGB)."""
+    """Advance one frame and return its images (RGB, by camera name)."""
     frame = world.tick()
     began = time.time()
-    while frame not in pictures:
-        if time.time() - began > 10:
-            raise RuntimeError("the camera stopped sending pictures")
-        time.sleep(0.001)
-    image = pictures.pop(frame)
-    for old in [k for k in pictures if k < frame]:
-        del pictures[old]
-    raw = np.frombuffer(image.raw_data, dtype=np.uint8).reshape(image.height, image.width, 4)
-    return raw[:, :, 2::-1].copy()
+    out = {}
+    for name, images in pictures.items():
+        while frame not in images:
+            if time.time() - began > 10:
+                raise RuntimeError("the cameras stopped sending pictures")
+            time.sleep(0.001)
+        out[name] = to_rgb(images[frame])
+        for old in [k for k in list(images) if k <= frame]:
+            del images[old]
+    return out
 
 def stop_ahead(path, here):
     """Next stop point on the route, any light color: (index, meters to it) or (None, 999)."""
@@ -274,7 +272,7 @@ try:
 finally:
     manager.set_synchronous_mode(False)
     lock_step(False)
-    for sensor in (eye, bumper):
+    for sensor in eyes + [bumper]:
         sensor.stop()
         sensor.destroy()
     client.apply_batch([carla.command.DestroyActor(a) for a in traffic])
