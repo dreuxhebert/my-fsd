@@ -196,7 +196,7 @@ class CoachEnv:
     def step(self, action):
         steer, push = float(action[0]), float(action[1])
         gas, brake = (push, 0.0) if push > 0 else (0.0, -push)
-        jerk = abs(steer - self.last[0]) > 0.05
+        wiggle = abs(steer - self.last[0])
         self.car.apply_control(carla.VehicleControl(throttle=gas, steer=steer, brake=brake))
         self.last = (steer, gas, brake)
         self.world.tick()
@@ -224,12 +224,12 @@ class CoachEnv:
                 right_speed = min(right_speed, safe_speed(gap, cars[lead][2], 5))
             light = red_light_gap(path, [(l, s) for l, s, _ in self.stops], RED, here)
             if light < 999:
-                right_speed = min(right_speed, safe_speed(light, 0, 1))
+                right_speed = min(right_speed, safe_speed(light, 0, 0.5))
 
         reward = 1.0 - abs(speed - right_speed) / MAX_SPEED
         reward -= 0.5 * off
         reward -= math.radians(min(heading, 90))    # Roach-style heading penalty: ~-0.17/step at 10 deg off
-        reward -= 0.1 if jerk else 0.0
+        reward -= wiggle            # scales with the change, so smaller corrections always score better
 
         # red-light run: same rule as the exam, so the coach is graded the same way
         stop, gap = self.stop_ahead(path, here)
@@ -260,6 +260,8 @@ class CoachEnv:
         if end is None and self.steps >= LONGEST:
             end = "time up"
         info = {"end": end, "meters": self.meters, "steps": self.steps} if end else {}
+        if end in ("arrived", "time up"):
+            info["final"] = obs     # not a mistake: the trainer adds the value of what would have come next
         return obs, reward, end is not None, info
 
     def stop_ahead(self, path, here):

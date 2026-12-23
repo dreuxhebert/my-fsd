@@ -143,10 +143,14 @@ def main():
                     else:
                         new, reward, done, info = data
                     views[t, i], numbers[t, i] = obs[i]
-                    rewards[t, i], dones[t, i] = reward, done
                     running[i] += reward
+                    if "final" in info:
+                        with torch.no_grad():
+                            reward += GAMMA * float(coach(*batch([info["final"]]))[1])
+                    rewards[t, i], dones[t, i] = reward, done
                     if done:
-                        recent.append((running[i], info.get("meters", 0), info["end"]))
+                        if info["end"] not in ("arrived", "CARLA restarted"):     # cut short, not a real score
+                            recent.append((running[i], info.get("meters", 0), info["end"]))
                         ends[info["end"]] += 1
                         running[i] = 0
                     obs[i] = new
