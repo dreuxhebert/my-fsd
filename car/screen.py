@@ -183,15 +183,17 @@ def draw_screen(split, here, lanes, roads, cars, path, plan, goal, speed, fsd, b
     pygame.draw.rect(panel, (5, 5, 6), (0, 0, W, H), 10)
     return panel
 
-def put_in_car(frame, panel, look):
-    turn = math.radians(look)
+def put_in_car(frame, panel, look, tilt):
+    turn, up = math.radians(look), math.radians(tilt)
     corners = []
     for side, down in [(0.163, 0.127), (0.548, 0.127), (0.548, 0.36), (0.163, 0.36)]:
-        ahead = 0.65 * math.cos(turn) + side * math.sin(turn)
+        level = 0.65 * math.cos(turn) + side * math.sin(turn)
+        ahead = level * math.cos(up) - down * math.sin(up)
+        below = level * math.sin(up) + down * math.cos(up)
         across = -0.65 * math.sin(turn) + side * math.cos(turn)
         if ahead < 0.1:
             return frame
-        corners.append([640 + 640 * across / ahead, 360 + 640 * down / ahead])
+        corners.append([640 + 640 * across / ahead, 360 + 640 * below / ahead])
     shape = cv2.getPerspectiveTransform(np.float32([[0, 0], [W, 0], [W, H], [0, H]]), np.float32(corners))
     picture = np.ascontiguousarray(pygame.surfarray.array3d(panel).swapaxes(0, 1))
     size = (frame.shape[1], frame.shape[0])

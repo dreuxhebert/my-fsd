@@ -22,7 +22,6 @@ from agents.navigation.global_route_planner import GlobalRoutePlanner
 
 WIDTH, HEIGHT = 1280, 720
 SEAT = carla.Location(x=-0.1, y=-0.35, z=1.25)
-CHASE = carla.Transform(carla.Location(x=-6, z=2.8), carla.Rotation(pitch=-12))
 SAFETY = False  # rule-based braking for cars/red lights; off so the network's real mistakes show up
 TRAFFIC = 15
 RATE = 30  # fps; 60 if the machine keeps up
@@ -212,7 +211,10 @@ step = 0
 fsd = False
 reverse = False
 first_person = True
-look = 0.0
+look = tilt = 0.0         # where the camera points, degrees
+aim_x = aim_y = 0.0      # where I want it to point
+looked = 0.0             # last time I moved the camera
+grabbed = False
 layouts = ["split", "car", "map"]
 layout = 0
 split = SIZES["split"]
@@ -225,10 +227,7 @@ last_touch = 0.0         # time of last contact
 last_thing = None        # actor last touched
 saving = False
 armed = False            # brake released at a stop: next brake press engages reverse
-teaching = False         # takeover active: my corrections are recorded
-gas_free = False
 takeovers = 0
-paused = 0.0
 fsd_meters = 0.0
 last_plan = time.time()
 others = []
@@ -300,15 +299,53 @@ try:
 
         smooth_steer += (my_steer - smooth_steer) * ease(0.2)
 
-        # camera view
-        want = (keys[pygame.K_RIGHT] - keys[pygame.K_LEFT]) * 100
-        if pad and abs(pad.get_axis(2)) > 0.1:
-            want = pad.get_axis(2) * 100
-        look += (want - look) * ease(0.12)
+        # look around: hold right click and move the mouse, or the right stick
+        shown = (look, tilt)         # the current picture was taken before this frame's move
+        holding = pygame.mouse.get_pressed()[2]
+        if holding != grabbed:
+            pygame.event.set_grab(holding)
+            pygame.mouse.set_visible(not holding)
+        mouse_x, mouse_y = pygame.mouse.get_rel()
+        move_x = (keys[pygame.K_RIGHT] - keys[pygame.K_LEFT]) * 120 / RATE
+        move_y = 0.0
+        if holding and grabbed:
+            move_x += mouse_x * 0.15
+            move_y -= mouse_y * 0.15
+        grabbed = holding
+        if pad:
+            for axis in (2, 3):
+                push = pad.get_axis(axis)
+                if abs(push) > 0.12:
+                    push *= abs(push) * 180 / RATE
+                    if axis == 2:
+                        move_x += push
+                    else:
+                        move_y -= push
+        if move_x or move_y or holding:
+            looked = time.time()
+            aim_x += move_x
+            aim_y += move_y
+        elif time.time() - looked > 1.5:     # let go: drift back to straight ahead
+            turns_done = 360 * round(aim_x / 360)
+            aim_x, look = aim_x - turns_done, look - turns_done
+            aim_x -= aim_x * ease(0.05)
+            aim_y -= aim_y * ease(0.05)
         if first_person:
-            view.set_transform(carla.Transform(SEAT, carla.Rotation(yaw=look)))
+            aim_x = max(-120.0, min(120.0, aim_x))
+            aim_y = max(-40.0, min(40.0, aim_y))
         else:
-            view.set_transform(CHASE)
+            aim_y = max(-55.0, min(20.0, aim_y))
+        look += (aim_x - look) * ease(0.25)
+        tilt += (aim_y - tilt) * ease(0.25)
+        if first_person:
+            view.set_transform(carla.Transform(SEAT, carla.Rotation(pitch=tilt, yaw=look)))
+        else:
+            pitch = tilt - 12
+            up, turn = math.radians(pitch), math.radians(look)
+            back = 6.1 * math.cos(up)
+            view.set_transform(carla.Transform(
+                carla.Location(x=-back * math.cos(turn), y=-back * math.sin(turn), z=1.5 - 6.1 * math.sin(up)),
+                carla.Rotation(pitch=pitch, yaw=look)))
 
         # route progress
         here = car.get_transform()
@@ -333,25 +370,20 @@ try:
         # FSD on and off
         if toggle and pilot and all(name in frames for name in MOUNTS):
             fsd = not fsd
-            reverse = gas_free = False
+            reverse = False
             if fsd:
                 pilot.steer = smooth_steer
                 if recorder.on:
                     recorder.stop()
                     print("FSD is back on, saved so far:", recorder.saved)
-                teaching = False
             (sound_on if fsd else sound_off).play()
-        elif fsd and (my_brake > 0.1 or abs(my_steer) > 0.15 or gas_free and my_gas > 0.2):
+        elif fsd and (my_brake > 0.1 or abs(my_steer) > 0.15):
             fsd = False
-            teaching = True
             takeovers += 1
             smooth_steer = pilot.steer       # continue from the network's steering, no jerk
             crashed.clear()
-            recorder.start(takeover=True)
             sound_off.play()
-            print(f"takeover {takeovers}: you were {'steering' if abs(my_steer) > 0.15 else 'braking' if my_brake > 0.1 else 'speeding up'}")
-        if my_gas < 0.05:
-            gas_free = True
+            print(f"takeover {takeovers}: you were {'steering' if abs(my_steer) > 0.15 else 'braking'}")
 
         # other cars
         if time.time() - last_check > 1:
@@ -399,6 +431,8 @@ try:
             brake = min(1.0, (speed - target_speed) * 0.35) if speed > target_speed + 0.3 else 0.0
             if target_speed < 0.5:
                 brake = max(brake, 0.5)
+            if my_gas > 0.05:                # my gas adds speed, FSD keeps steering
+                gas, brake = max(gas, my_gas), 0.0
             car.apply_control(carla.VehicleControl(throttle=gas, steer=steer, brake=brake))
         else:
             # auto reverse: at a stop, release and re-press the brake to reverse; gas returns to drive
@@ -415,7 +449,6 @@ try:
 
         # recording
         if rec_button:
-            teaching = False
             if recorder.on:
                 recorder.stop()
                 sound_off.play()
@@ -432,11 +465,10 @@ try:
                 recorder.stop()
                 print("FSD turned on, recording stopped")
             elif crashed:
-                paused = time.time()
                 print("crashed into", crashed[0][1], "- threw away the last", recorder.throw_away(), "pictures and stopped")
                 recorder.stop()
                 sound_bad.play()
-            elif off > (8 if teaching else 4):
+            elif off > 4:
                 if recorder.throw_away():
                     print("off route, not saving until you're back on it")
                 recorder.now = None
@@ -446,8 +478,6 @@ try:
                 recorder.now = (smooth_steer, my_gas, my_brake, speed, command, min(gap, 999), min(light, 999),
                                 here.location.x, here.location.y, here.rotation.yaw)
             recorder.write()
-        elif teaching and time.time() - paused > 3 and not crashed:
-            recorder.start(takeover=True)      # resume takeover recording 3 s after a crash
         # a new hit needs a different actor or 1.5 s without contact, so one long scrape counts once
         if crashed:
             thing, name = crashed[-1]
@@ -474,7 +504,7 @@ try:
                 if abs(size - split) < 1:
                     split = size
                 panel = draw_screen(split, here, lanes, road, cars, path, plan, goal, speed * 2.237, fsd, brake > 0.05, lead, sees, status, font)
-                put_in_car(picture, panel, look)
+                put_in_car(picture, panel, *shown)
             window.blit(pygame.surfarray.make_surface(picture.swapaxes(0, 1)), (0, 0))
         if not first_person:
             color = (60, 140, 255) if fsd else (170, 170, 170)
@@ -486,7 +516,7 @@ try:
         if recorder.on:
             good = recorder.now is not None
             pygame.draw.circle(window, (235, 50, 50) if good else (150, 150, 150), (WIDTH // 2 - 95, 34), 10)
-            words = ("Learning from you" if teaching else f"REC  {recorder.saved / 600:.1f} min") if good else "REC paused"
+            words = f"REC  {recorder.saved / 600:.1f} min" if good else "REC paused"
             window.blit(font.render(words, True, (255, 255, 255)), (WIDTH // 2 - 75, 14))
         pygame.display.flip()
         my_time += time.time() - began
