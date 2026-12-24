@@ -3,6 +3,7 @@
 python -m driver.train --fresh     new network, starting from ImageNet ResNet-18 weights
 python -m driver.train             continue from models/brain.pt
   --rounds 20    more or fewer rounds (default 20)
+  --lr 0.0001    learning rate (default 0.0003 fresh, 0.00003 continuing)
 """
 import csv
 import os
@@ -112,8 +113,9 @@ def load(name):
         pictures[camera] = cv2.cvtColor(picture, cv2.COLOR_BGR2RGB)
     return views(pictures)
 
-def train(rounds=20, fresh=False):
+def train(rounds=20, fresh=False, lr=None):
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    torch.backends.cudnn.benchmark = True
     if not fresh and not os.path.exists(MODELS / "brain.pt"):
         fresh = True
     examples = coach_drives() + my_drives()
@@ -155,11 +157,10 @@ def train(rounds=20, fresh=False):
             return
         print("continuing from the last models/brain.pt")
     # lower LR when fine-tuning, to avoid forgetting
-    top = 3e-4 if fresh else 3e-5
+    top = lr or (3e-4 if fresh else 3e-5)
     optimizer = torch.optim.AdamW(brain.parameters(), lr=top, weight_decay=1e-3)
     plan = torch.optim.lr_scheduler.OneCycleLR(optimizer, max_lr=top, total_steps=rounds * STEPS,
                                                pct_start=0.1 if fresh else 0.05)
-    scaler = torch.amp.GradScaler(device, enabled=device == "cuda")
     pool = ThreadPoolExecutor(WORKERS)
     ahead = ThreadPoolExecutor(3)
 
@@ -170,7 +171,7 @@ def train(rounds=20, fresh=False):
         """Predicted paths and detections on the held-out moments."""
         brain.eval()
         guesses, notices = [], []
-        with torch.no_grad(), torch.autocast(device, enabled=device == "cuda"):
+        with torch.no_grad(), torch.autocast(device, dtype=torch.bfloat16, enabled=device == "cuda"):
             for i in range(0, len(test), BATCH):
                 pick = test[i:i + BATCH]
                 path, notice = brain(get(pick).to(device), speeds[pick].to(device), commands[pick].to(device))
@@ -199,7 +200,7 @@ def train(rounds=20, fresh=False):
             pictures = (pictures.float() * bright).clamp(0, 255)
             speed = speeds[pick].to(device)
             speed = (speed + torch.randn_like(speed) * 0.5).clamp(min=0)
-            with torch.autocast(device, enabled=device == "cuda"):
+            with torch.autocast(device, dtype=torch.bfloat16, enabled=device == "cuda"):
                 path, notice = brain(pictures, speed, commands[pick].to(device))
             path, notice = path.float(), notice.float()
             real, far = there[pick].to(device), (gaps[pick] / FAR).clamp(0, 1).to(device)
@@ -208,11 +209,9 @@ def train(rounds=20, fresh=False):
             far_loss = (F.smooth_l1_loss(notice[:, [1, 3]], far, reduction="none") * real).sum() / real.sum().clamp(min=1)
             loss = drive_loss + 0.5 * see_loss + far_loss
             optimizer.zero_grad()
-            scaler.scale(loss).backward()
-            scaler.unscale_(optimizer)
+            loss.backward()
             torch.nn.utils.clip_grad_norm_(brain.parameters(), 5.0)
-            scaler.step(optimizer)
-            scaler.update()
+            optimizer.step()
             plan.step()
             if number == 0 and i + 1 == 100:
                 left = (time.time() - began) / 100 * STEPS * rounds / 60
@@ -243,4 +242,5 @@ def train(rounds=20, fresh=False):
 
 if __name__ == "__main__":
     train(rounds=int(sys.argv[sys.argv.index("--rounds") + 1]) if "--rounds" in sys.argv else 20,
-          fresh="--fresh" in sys.argv)
+          fresh="--fresh" in sys.argv,
+          lr=float(sys.argv[sys.argv.index("--lr") + 1]) if "--lr" in sys.argv else None)
