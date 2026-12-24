@@ -16,7 +16,8 @@ from agents.navigation.global_route_planner import GlobalRoutePlanner
 
 CARLA_EXE = r"C:\CARLA\CarlaUE4.exe"
 STEP = 0.1            # s per env step
-MAX_SPEED = 8.0       # m/s (~18 mph)
+MAX_SPEED = 11.2      # m/s (~25 mph)
+TURN_G = 3.0          # m/s^2 sideways; ~10-15 mph through town corners
 TRAFFIC = 20
 LONGEST = 3000        # 5 min episode cap
 RED = (carla.TrafficLightState.Red, carla.TrafficLightState.Yellow)
@@ -49,6 +50,17 @@ def hidden_lane_change(route):
         if abs(ahead.x * dy - ahead.y * dx) > 1.5:
             return True
     return False
+
+
+def turn_speeds(route):
+    """Comfortable speed at every route point, from how fast the lane heading changes over ~8 m."""
+    yaw = np.unwrap(np.radians([p[0].transform.rotation.yaw for p in route]))
+    spots = np.array([[p[0].transform.location.x, p[0].transform.location.y] for p in route])
+    along = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(spots, axis=0).T))])
+    n = np.arange(len(route))
+    a, b = np.maximum(n - 2, 0), np.minimum(n + 2, len(route) - 1)
+    bend = np.abs(yaw[b] - yaw[a]) / np.maximum(along[b] - along[a], 1.0)
+    return np.sqrt(TURN_G / np.maximum(bend, 1e-3))
 
 
 class CoachEnv:
@@ -164,6 +176,7 @@ class CoachEnv:
         self.crashed.clear()
         self.route = route
         self.points = np.array([[p[0].transform.location.x, p[0].transform.location.y] for p in route])
+        self.turns = turn_speeds(route)
         self.step_on_route = 0
         self.steps = self.still = 0
         self.last = (0.0, 0.0, 0.0)            # steer, gas, brake
@@ -219,6 +232,10 @@ class CoachEnv:
         path = self.points[self.step_on_route:self.step_on_route + 100]
         right_speed = MAX_SPEED
         if len(path) > 2:
+            hops = np.hypot(*np.diff(path[:20], axis=0).T)
+            ahead = np.concatenate([[0], np.cumsum(hops)])
+            corners = self.turns[self.step_on_route:self.step_on_route + 20]
+            right_speed = min(right_speed, float(np.sqrt(corners ** 2 + 2 * 2.5 * ahead).min()))
             lead, gap = find_lead(path, here, cars)
             if lead is not None:
                 right_speed = min(right_speed, safe_speed(gap, cars[lead][2], 5))
@@ -254,6 +271,7 @@ class CoachEnv:
             if route:
                 self.route = route
                 self.points = np.array([[p[0].transform.location.x, p[0].transform.location.y] for p in route])
+                self.turns = turn_speeds(route)
                 self.step_on_route = 0
             else:
                 end = "arrived"

@@ -16,6 +16,7 @@ from car.cameras import attach, to_rgb, MOUNTS
 from car.recorder import Recorder
 from car.traffic import add_traffic, load_lights, find_lead, red_light_gap, safe_speed
 from car.screen import SIZES, load_lanes, draw_screen, put_in_car
+from car.arms import draw_driver
 from paths import MODELS, LOGS
 sys.path.append(r"C:\CARLA\PythonAPI\carla")
 from agents.navigation.global_route_planner import GlobalRoutePlanner
@@ -505,6 +506,7 @@ try:
                     split = size
                 panel = draw_screen(split, here, lanes, road, cars, path, plan, goal, speed * 2.237, fsd, brake > 0.05, lead, sees, status, font)
                 put_in_car(picture, panel, *shown)
+                draw_driver(picture, pilot.steer if fsd else smooth_steer, *shown)
             window.blit(pygame.surfarray.make_surface(picture.swapaxes(0, 1)), (0, 0))
         if not first_person:
             color = (60, 140, 255) if fsd else (170, 170, 170)

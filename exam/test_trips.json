@@ -1,5 +1,6 @@
 {
  "town": "Town05",
+ "version": 2,
  "trips": [
   {
    "start": 227,
@@ -74,12 +75,12 @@
    "goal": 108
   },
   {
-   "start": 209,
-   "goal": 70
-  },
-  {
    "start": 32,
    "goal": 253
+  },
+  {
+   "start": 45,
+   "goal": 76
   }
  ]
 }
