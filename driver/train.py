@@ -44,7 +44,8 @@ def coach_drives():
             if far[3] > float(r["route_left"]):
                 continue                         # the label would run past the end of the route
             session, frame = r["frame"].split("/")
-            out.append((f"{COACH}/{r['frame']}", float(r["speed"]), int(r["command"]), where_at(lane, far), "coach",
+            who = "fix" if session.startswith("fix_") else "coach"
+            out.append((f"{COACH}/{r['frame']}", float(r["speed"]), int(r["command"]), where_at(lane, far), who,
                         (session, int(frame) // 300), (float(r["car_gap"]), float(r["light_gap"]))))
     return out
 
@@ -117,7 +118,8 @@ def train(rounds=20, fresh=False):
         fresh = True
     examples = coach_drives() + my_drives()
     mine = sum(e[4] == "me" for e in examples)
-    print(f"moments: {len(examples) - mine} from the coach, {mine} from me")
+    fixes = sum(e[4] == "fix" for e in examples)
+    print(f"moments: {len(examples) - mine - fixes} from the coach, {fixes} corrections, {mine} from me")
     if len(examples) < 500:
         print("not enough yet, record more with python -m coach.coach_record")
         return
@@ -141,7 +143,7 @@ def train(rounds=20, fresh=False):
     groups = np.array([f"{k}{int(a)}{int(b)}" for k, (a, b) in zip(kinds, there.tolist())])
     counts = dict(zip(*np.unique(groups[learn], return_counts=True)))
     chance = np.array([counts[g] ** -0.5 for g in groups[learn]])
-    chance *= np.array([4.0 if examples[i][4] == "me" else 1.0 for i in learn])     # takeovers fix its own mistakes
+    chance *= np.array([1.0 if examples[i][4] == "coach" else 4.0 for i in learn])     # takeovers fix its own mistakes
     chance /= chance.sum()
 
     brain = Brain(ready_made=fresh).to(device, memory_format=torch.channels_last)

@@ -243,6 +243,7 @@ class CoachEnv:
             if light < 999:
                 right_speed = min(right_speed, safe_speed(light, 0, 0.5))
 
+        self.off, self.right_speed = off, right_speed        # coach_correct decides when to step in from these
         reward = 1.0 - abs(speed - right_speed) / MAX_SPEED
         reward -= 0.5 * off
         reward -= math.radians(min(heading, 90))    # Roach-style heading penalty: ~-0.17/step at 10 deg off
