@@ -200,6 +200,6 @@ Cockpit keys: WASD to drive, `F` toggles FSD, `R` records my driving, `V` switch
 
 ## Author
 
-I'm Dreux Hebert, a software developer. I'm building this to learn the full self-driving loop: simulation, learning, testing, and the messy failures in between. I'm interested in software roles at Tesla Autopilot/AI and SpaceX.
+I'm Dreux Hebert, a software developer. I'm building this to learn the full self-driving loop: simulation, learning, testing, and the messy failures in between. I'm interested in software roles at Tesla Autopilot/AI, SpaceX, and comma.ai.
 
 X: [@DreuxHeb](https://x.com/DreuxHeb)
