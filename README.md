@@ -2,7 +2,7 @@
 
 A self-driving system for a Tesla Model 3 in the [CARLA](https://carla.org) simulator (0.9.16). Camera in, driving path out. The long-term goal is to give it spoken instructions with several steps and conditions, like *"pull into the driveway, wait for me to open the garage, then back in."*
 
-Everything here is written by hand in Python and PyTorch, including the reinforcement learning (PPO).
+Everything here is mostly written by hand in Python and PyTorch, including the reinforcement learning (PPO).
 
 ## How it works
 
