@@ -1,86 +1,25 @@
 {
- "town": "Town05",
- "version": 2,
- "trips": [
-  {
-   "start": 227,
-   "goal": 64
-  },
-  {
-   "start": 276,
-   "goal": 104
-  },
-  {
-   "start": 301,
-   "goal": 188
-  },
-  {
-   "start": 47,
-   "goal": 159
-  },
-  {
-   "start": 242,
-   "goal": 280
-  },
-  {
-   "start": 140,
-   "goal": 176
-  },
-  {
-   "start": 273,
-   "goal": 172
-  },
-  {
-   "start": 1,
-   "goal": 221
-  },
-  {
-   "start": 170,
-   "goal": 178
-  },
-  {
-   "start": 67,
-   "goal": 66
-  },
-  {
-   "start": 236,
-   "goal": 222
-  },
-  {
-   "start": 154,
-   "goal": 214
-  },
-  {
-   "start": 239,
-   "goal": 196
-  },
-  {
-   "start": 57,
-   "goal": 47
-  },
-  {
-   "start": 52,
-   "goal": 33
-  },
-  {
-   "start": 244,
-   "goal": 221
-  },
-  {
-   "start": 136,
-   "goal": 67
-  },
-  {
-   "start": 7,
-   "goal": 108
-  },
-  {
-   "start": 32,
-   "goal": 253
-  },
-  {
-   "start": 45,
-   "goal": 76
-  }
- ]
+  "version": 1,
+  "trips": [
+    {"city": "nyc", "scene": "nyc/quiet_street", "seed": 1},
+    {"city": "nyc", "scene": "nyc/busy_avenue", "seed": 2},
+    {"city": "nyc", "scene": "nyc/traffic_lights", "seed": 3},
+    {"city": "nyc", "scene": "nyc/turn_left", "seed": 4},
+    {"city": "nyc", "scene": "nyc/turn_right", "seed": 5},
+    {"city": "nyc", "scene": "nyc/person_crosses", "seed": 6},
+    {"city": "nyc", "scene": "nyc/taxi_brakes_hard", "seed": 7},
+    {"city": "nyc", "scene": "nyc/cut_in", "seed": 8},
+    {"city": "nyc", "scene": "nyc/night_drive", "seed": 9},
+    {"city": "nyc", "scene": "nyc/stopped_bus", "seed": 10},
+    {"city": "sf", "scene": "sf/castro", "seed": 1},
+    {"city": "sf", "scene": "sf/lombard", "seed": 2},
+    {"city": "sf", "scene": "sf/painted_ladies", "seed": 3},
+    {"city": "sf", "scene": "sf/steep_hill", "seed": 4},
+    {"city": "sf", "scene": "sf/traffic_lights", "seed": 5},
+    {"city": "sf", "scene": "sf/person_crosses", "seed": 6},
+    {"city": "sf", "scene": "sf/taxi_brakes_hard", "seed": 7},
+    {"city": "sf", "scene": "sf/night_drive", "seed": 8},
+    {"city": "nyc", "start": "Perry Street", "metres": 280, "turns": [], "seed": 11},
+    {"city": "sf", "start": "Valencia Street", "metres": 280, "turns": [], "seed": 12}
+  ]
 }

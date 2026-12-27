@@ -1,7 +1,8 @@
-"""Trains the camera network (models/brain.pt) on the coach's driving, plus my own 4-camera takeovers.
+"""Trains the camera network (models/jaywalk/brain.pt) on jaywalk Rules recordings and corrections.
 
-python -m driver.train --fresh     new network, starting from ImageNet ResNet-18 weights
-python -m driver.train             continue from models/brain.pt
+python -m driver.train --fresh              new network, starting from ImageNet ResNet-18 weights
+python -m driver.train --fresh --from-carla copy only the ResNet-18 backbone from the CARLA models/brain.pt
+python -m driver.train                      continue from models/jaywalk/brain.pt
   --rounds 20    more or fewer rounds (default 20)
   --lr 0.0001    learning rate (default 0.0003 fresh, 0.00003 continuing)
 """
@@ -15,11 +16,11 @@ import cv2
 import numpy as np
 import torch
 import torch.nn.functional as F
+from car.cameras import MAIN
 from driver.model import Brain, CAMERAS, FAR, TIMES, views
-from paths import DATA, DRIVES, MODELS
+from paths import CARLA_BRAIN, DRIVES, MODELS, RULES
 
-COACH = DATA / "coach"
-BATCH = 64
+BATCH = 48           # 8 views; a bit smaller than the old 4-camera batch so a 16 GB card still fits
 STEPS = 1000         # batches per round
 TESTS = 4000         # held-out moments scored after every round
 WORKERS = 12         # picture-loading threads
@@ -31,11 +32,11 @@ def where_at(lane, far):
     return np.column_stack([np.interp(far, along, lane[:, 0]), np.interp(far, along, lane[:, 1])])
 
 def coach_drives():
-    """The coach's driving. Label: the lane ahead (where), at the distance the coach covered (how fast)."""
-    if not os.path.exists(COACH / "data.csv"):
+    """Rules driving and correction labels. Label: the lane ahead (where), at the distance covered (how fast)."""
+    if not os.path.exists(RULES / "data.csv"):
         return []
     out = []
-    with open(COACH / "data.csv", newline="") as f:
+    with open(RULES / "data.csv", newline="") as f:
         for r in csv.DictReader(f):
             try:
                 far = [float(r[f"d{i}"]) for i in range(4)]
@@ -46,13 +47,13 @@ def coach_drives():
                 continue                         # the label would run past the end of the route
             session, frame = r["frame"].split("/")
             who = "fix" if session.startswith("fix_") else "coach"
-            out.append((f"{COACH}/{r['frame']}", float(r["speed"]), int(r["command"]), where_at(lane, far), who,
+            out.append((f"{RULES}/{r['frame']}", float(r["speed"]), int(r["command"]), where_at(lane, far), who,
                         (session, int(frame) // 300), (float(r["car_gap"]), float(r["light_gap"]))))
     return out
 
 def my_drives():
-    """My takeovers and recordings; the label is the path actually driven over the next 2 s.
-    Sessions from before the 800x480 cameras are skipped."""
+    """Optional recordings of my own driving in jaywalk; the label is the path actually driven over the next 2 s.
+    Sessions whose main camera is missing or tiny are skipped. CARLA drives in data/drives are not read."""
     if not os.path.exists(DRIVES / "data.csv"):
         return []
     with open(DRIVES / "data.csv") as f:
@@ -61,8 +62,8 @@ def my_drives():
     for row in rows:
         session = row["frame"].split("/")[0]
         if session not in usable:
-            first = cv2.imread(f"{DRIVES}/{row['frame']}_front.jpg")
-            usable[session] = first is not None and first.shape[1] == 800
+            first = cv2.imread(f"{DRIVES}/{row['frame']}_{MAIN}.jpg")
+            usable[session] = first is not None and first.shape[1] >= 640
         if not usable[session]:
             continue
         one = {k: (v if k == "frame" else float(v)) for k, v in row.items()}
@@ -103,17 +104,17 @@ def kind_of(speed, path):
     return "turning" if abs(path[3][1]) > 2 else "cruising"
 
 def load(name):
-    """All views of one moment. The side and back cameras are only used at half size, so they're decoded that way."""
+    """All views of one moment. Main is decoded full size for the crop; the others can be halved."""
     pictures = {}
     for camera in CAMERAS:
-        how = cv2.IMREAD_COLOR if camera == "front" else cv2.IMREAD_REDUCED_COLOR_2
+        how = cv2.IMREAD_COLOR if camera == MAIN else cv2.IMREAD_REDUCED_COLOR_2
         picture = cv2.imread(f"{name}_{camera}.jpg", how)
         if picture is None:
             raise FileNotFoundError(f"{name}_{camera}.jpg is missing or broken")
         pictures[camera] = cv2.cvtColor(picture, cv2.COLOR_BGR2RGB)
     return views(pictures)
 
-def train(rounds=20, fresh=False, lr=None):
+def train(rounds=20, fresh=False, lr=None, from_carla=False):
     device = "cuda" if torch.cuda.is_available() else "cpu"
     torch.backends.cudnn.benchmark = True
     if not fresh and not os.path.exists(MODELS / "brain.pt"):
@@ -121,9 +122,9 @@ def train(rounds=20, fresh=False, lr=None):
     examples = coach_drives() + my_drives()
     mine = sum(e[4] == "me" for e in examples)
     fixes = sum(e[4] == "fix" for e in examples)
-    print(f"moments: {len(examples) - mine - fixes} from the coach, {fixes} corrections, {mine} from me")
+    print(f"moments: {len(examples) - mine - fixes} from Rules, {fixes} corrections, {mine} from me")
     if len(examples) < 500:
-        print("not enough yet, record more with python -m coach.coach_record")
+        print("not enough yet, record more with python -m coach.record")
         return
     names = [e[0] for e in examples]
     speeds = torch.tensor([e[1] for e in examples], dtype=torch.float32)
@@ -148,19 +149,33 @@ def train(rounds=20, fresh=False, lr=None):
     chance *= np.array([1.0 if examples[i][4] == "coach" else 4.0 for i in learn])     # takeovers fix its own mistakes
     chance /= chance.sum()
 
-    brain = Brain(ready_made=fresh).to(device, memory_format=torch.channels_last)
-    if not fresh:
+    start = None
+    if from_carla:
+        if not os.path.exists(CARLA_BRAIN):
+            print("models/brain.pt (CARLA weights) was not found. Train with --fresh, or copy that file in.")
+            return
+        start = CARLA_BRAIN
+        print("copying the ResNet-18 backbone from the CARLA models/brain.pt; heads stay new")
+    brain = Brain(ready_made=fresh and start is None).to(device, memory_format=torch.channels_last)
+    if start is not None:
+        try:
+            n = brain.load_backbone(start, device)
+            print(f"loaded {n} backbone tensors from {start}")
+        except RuntimeError as problem:
+            print(problem)
+            return
+    elif not fresh:
         try:
             brain.load_state_dict(torch.load(MODELS / "brain.pt", map_location=device))
         except RuntimeError:
-            print("models/brain.pt is the old front-camera network. Use --fresh to train the 4-camera one.")
+            print("models/jaywalk/brain.pt does not match this camera rig. Use --fresh to train a new one.")
             return
-        print("continuing from the last models/brain.pt")
+        print("continuing from the last models/jaywalk/brain.pt")
     # lower LR when fine-tuning, to avoid forgetting
-    top = lr or (3e-4 if fresh else 3e-5)
+    top = lr or (3e-4 if fresh and start is None else 3e-5)
     optimizer = torch.optim.AdamW(brain.parameters(), lr=top, weight_decay=1e-3)
     plan = torch.optim.lr_scheduler.OneCycleLR(optimizer, max_lr=top, total_steps=rounds * STEPS,
-                                               pct_start=0.1 if fresh else 0.05)
+                                               pct_start=0.1 if fresh and start is None else 0.05)
     pool = ThreadPoolExecutor(WORKERS)
     ahead = ThreadPoolExecutor(3)
 
@@ -242,5 +257,6 @@ def train(rounds=20, fresh=False, lr=None):
 
 if __name__ == "__main__":
     train(rounds=int(sys.argv[sys.argv.index("--rounds") + 1]) if "--rounds" in sys.argv else 20,
-          fresh="--fresh" in sys.argv,
-          lr=float(sys.argv[sys.argv.index("--lr") + 1]) if "--lr" in sys.argv else None)
+          fresh="--fresh" in sys.argv or "--from-carla" in sys.argv,
+          lr=float(sys.argv[sys.argv.index("--lr") + 1]) if "--lr" in sys.argv else None,
+          from_carla="--from-carla" in sys.argv)

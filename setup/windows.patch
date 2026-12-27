@@ -1,0 +1,128 @@
+diff --git a/jaywalk/engine.py b/jaywalk/engine.py
+index 5cee9c1..b36e799 100644
+--- a/jaywalk/engine.py
++++ b/jaywalk/engine.py
+@@ -32,12 +32,32 @@ def chrome():
+     found = os.environ.get('JAYWALK_CHROME')
+     if found:
+         return found
+-    ours = sorted(glob.glob(str(Path.home() / '.cache/ms-playwright/chromium_headless_shell-*/chrome*/chrome-headless-shell')))
+-    if ours:
+-        return ours[-1]
+-    for name in ('chrome-headless-shell', 'google-chrome', 'chromium'):
++    patterns = [str(Path.home() / '.cache/ms-playwright/chromium_headless_shell-*/chrome*/chrome-headless-shell')]
++    if sys.platform == 'win32':
++        bundled = ROOT / 'browser' / 'chrome-headless-shell.exe'
++        if bundled.is_file():
++            return str(bundled)
++    if sys.platform == 'win32':
++        local = os.environ.get('LOCALAPPDATA')
++        if local:
++            # The headless shell on Windows ships without dxil.dll, so WebGPU cannot create a device.
++            # Full Chromium from Playwright includes it.
++            patterns.append(str(Path(local) / 'ms-playwright' / 'chromium-*' / 'chrome-win64' / 'chrome.exe'))
++            patterns.append(str(Path(local) / 'ms-playwright' / 'chromium_headless_shell-*' / 'chrome*' / 'chrome-headless-shell.exe'))
++    for pattern in patterns:
++        ours = sorted(glob.glob(pattern))
++        if ours:
++            return ours[-1]
++    names = ('chrome-headless-shell', 'google-chrome', 'chromium')
++    if sys.platform == 'win32':
++        names = ('chrome-headless-shell.exe', 'chrome-headless-shell', 'chrome.exe')
++    for name in names:
+         if shutil.which(name):
+             return shutil.which(name)
++    if sys.platform == 'win32':
++        installed = Path(os.environ.get('PROGRAMFILES', r'C:\Program Files')) / 'Google' / 'Chrome' / 'Application' / 'chrome.exe'
++        if installed.is_file():
++            return str(installed)
+     raise EngineError(f'No Chrome found. Install one with:  {INSTALL}')
+ 
+ 
+@@ -59,6 +79,8 @@ def site(city):
+ 
+ def die_with_us():
+     """Linux: if this program is killed, its hidden browser goes too."""
++    if sys.platform == 'win32':
++        return
+     try:
+         ctypes.CDLL(None).prctl(1, signal.SIGKILL)
+     except (AttributeError, OSError):
+@@ -67,12 +89,15 @@ def die_with_us():
+ 
+ def launch(home, size, url, words=subprocess.DEVNULL):
+     """Start a hidden Chrome that draws on the graphics card. home: a folder for its profile."""
++    # Windows headless Chrome draws WebGPU through Direct3D, not Vulkan.
++    graphics = ['--use-angle=d3d11'] if sys.platform == 'win32' else ['--use-angle=vulkan', '--enable-features=Vulkan']
++    extra = {} if sys.platform == 'win32' else {'preexec_fn': die_with_us}   # preexec_fn is Linux only
+     return subprocess.Popen([
+         # basic: without it Chrome waits for the desktop's password service before opening a page, sometimes forever
+-        chrome(), '--headless', '--no-sandbox', '--password-store=basic', '--use-angle=vulkan', '--enable-features=Vulkan', '--ignore-gpu-blocklist', '--mute-audio',
++        chrome(), '--headless', '--no-sandbox', '--password-store=basic', *graphics, '--ignore-gpu-blocklist', '--mute-audio',
+         '--disable-frame-rate-limit', '--disable-gpu-vsync', '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
+         '--hide-scrollbars', '--force-device-scale-factor=1', f'--window-size={size[0]},{size[1]}', f'--user-data-dir={home}',
+-        '--remote-debugging-port=0', url], stdout=subprocess.DEVNULL, stderr=words, start_new_session=True, preexec_fn=die_with_us)
++        '--remote-debugging-port=0', url], stdout=subprocess.DEVNULL, stderr=words, start_new_session=True, **extra)
+ 
+ 
+ class Engine:
+@@ -140,9 +165,22 @@ class Engine:
+             found = [p for p in Path(self.home).glob('*/File System/**/*') if p.is_file() and p.stat().st_size == room]
+             if len(found) != 1:
+                 raise EngineError(f'cannot find the picture ({len(found)} candidates)')
+-            self.file = os.open(found[0], os.O_RDONLY)
++            self.file = os.open(found[0], os.O_RDONLY | getattr(os, 'O_BINARY', 0))   # Windows text mode stops at byte 0x1A
+         sheet, at, out = np.empty(room, np.uint8), 0, {}
+-        if os.preadv(self.file, [sheet], 0) != room:
++        if hasattr(os, 'preadv'):
++            got = os.preadv(self.file, [sheet], 0)
++        else:
++            # Windows has no os.preadv. Read the same bytes from the start of the file.
++            os.lseek(self.file, 0, os.SEEK_SET)
++            data = bytearray()
++            while len(data) < room:
++                chunk = os.read(self.file, room - len(data))
++                if not chunk:
++                    break
++                data.extend(chunk)
++            got = len(data)
++            sheet[:got] = np.frombuffer(data, np.uint8)
++        if got != room:
+             raise EngineError('the picture is incomplete')
+         for name, (h, w, _) in self.cameras.items():
+             out[name] = sheet[at:at + h * w * 3].reshape(h, w, 3)
+diff --git a/jaywalk/show.py b/jaywalk/show.py
+index 61abbac..720c0e1 100644
+--- a/jaywalk/show.py
++++ b/jaywalk/show.py
+@@ -2,6 +2,8 @@
+ import gzip
+ import json
+ import os
++import shutil
++import sys
+ import subprocess
+ import zipfile
+ from functools import lru_cache, partial
+@@ -48,7 +50,7 @@ def light(film, kind='light'):
+             small.parent.mkdir(parents=True, exist_ok=True)
+             half = small.with_name(f'{film.stem}.{os.getpid()}.part')
+             try:
+-                subprocess.run(['nice', 'ffmpeg', '-v', 'error', '-y', '-threads', '4', '-i', film, '-vf', f"scale='min({width},iw)':-2:flags=lanczos", '-c:v', 'libx264', '-preset', 'medium', '-crf', '30',
++                subprocess.run(([] if sys.platform == 'win32' or not shutil.which('nice') else ['nice']) + ['ffmpeg', '-v', 'error', '-y', '-threads', '4', '-i', film, '-vf', f"scale='min({width},iw)':-2:flags=lanczos", '-c:v', 'libx264', '-preset', 'medium', '-crf', '30',
+                                 '-maxrate', bits, '-bufsize', '1400k', '-g', '20', '-pix_fmt', 'yuv420p', '-threads', '6', '-movflags', '+faststart', '-f', 'mp4', half], check=True, capture_output=True, timeout=300)
+                 half.replace(small)
+             finally:
+diff --git a/tests/physics.py b/tests/physics.py
+index 732a546..ae3af18 100644
+--- a/tests/physics.py
++++ b/tests/physics.py
+@@ -77,7 +77,7 @@ def measure():
+         raise SystemExit(f'shared/garage.js was not understood: found only {sorted(cars)}')
+     home = tempfile.TemporaryDirectory(prefix='jaywalk-test-', ignore_cleanup_errors=True)
+     browser = subprocess.Popen([chrome(), '--headless', '--no-sandbox', '--password-store=basic', '--remote-debugging-port=0', f'--user-data-dir={home.name}', 'about:blank'],
+-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=die_with_us)
++                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **({} if sys.platform == 'win32' else {'preexec_fn': die_with_us}))
+     try:
+         note = Path(home.name) / 'DevToolsActivePort'
+         end = time.time() + 20
