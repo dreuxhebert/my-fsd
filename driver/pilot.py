@@ -1,5 +1,5 @@
 """Turns the camera network's predicted path into steering (pure pursuit) and pedals.
-Imported by car.cockpit and exam.test.
+Imported by driver.agent, exam.test and car.watch.
 """
 import math
 import numpy as np
@@ -54,12 +54,12 @@ class Pilot:
         try:
             self.brain.load_state_dict(torch.load(file, map_location=self.device))
         except RuntimeError:
-            raise SystemExit("models/brain.pt is the old front-camera network. Run python -m driver.train --fresh first.")
+            raise SystemExit("models/jaywalk/brain.pt does not match this camera rig. Run python -m driver.train --fresh first.")
         self.brain.to(self.device).eval()
         self.steer = 0.0
 
     def drive(self, pictures, speed, command, smooth):
-        """pictures: 800x480 RGB by camera name. Returns (steering, target speed, predicted path)."""
+        """pictures: RGB by camera name, native rig sizes. Returns (steering, target speed, predicted path)."""
         x = torch.from_numpy(views(pictures))[None].to(self.device)
         now = torch.tensor([speed], dtype=torch.float32, device=self.device)
         order = torch.tensor([command], device=self.device)

@@ -9,14 +9,14 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import torch
 from driver.model import Brain, VIEWS
-from driver.train import BATCH, COACH, WORKERS, load
+from driver.train import BATCH, RULES, WORKERS, load
 
 STEPS = 20
 
 
 def loading():
-    with open(COACH / "data.csv", newline="") as f:
-        names = [f"{COACH}/{r['frame']}" for r in csv.DictReader(f)]
+    with open(RULES / "data.csv", newline="") as f:
+        names = [f"{RULES}/{r['frame']}" for r in csv.DictReader(f)]
     with ThreadPoolExecutor(WORKERS) as pool:
         began = time.time()
         for _ in range(STEPS):
@@ -30,7 +30,7 @@ def step_time(tuned=False, last=False, kind=torch.float16, fused=False):
     brain = Brain(ready_made=False).cuda().to(memory_format=torch.channels_last)
     optimizer = torch.optim.AdamW(brain.parameters(), lr=1e-5, fused=fused)
     scaler = torch.amp.GradScaler("cuda", enabled=kind == torch.float16)
-    pictures = torch.randint(0, 255, (BATCH, VIEWS, 3, 200, 400), dtype=torch.uint8).cuda()
+    pictures = torch.randint(0, 255, (BATCH, VIEWS, 3, 200, 400), dtype=torch.uint8).cuda()  # VIEWS follows the rig
     speed, command = torch.rand(BATCH).cuda() * 10, torch.randint(0, 4, (BATCH,)).cuda()
     for n in range(STEPS + 5):
         if n == 5:                 # the first few are warm-up

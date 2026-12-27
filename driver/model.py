@@ -6,20 +6,24 @@ import numpy as np
 import torch
 import torch.nn as nn
 from torchvision.models import resnet18, ResNet18_Weights
+from car.cameras import MAIN, NAMES
 
 TIMES = [0.5, 1.0, 1.5, 2.0]     # s, predicted path points
 FAR = 40.0     # m; detection range that is trained
-CAMERAS = ["front", "left", "right", "back"]
-VIEWS = 5      # the 4 cameras at half size, plus a full-detail crop of the front for distant lights and cars
+CAMERAS = NAMES
+VIEWS = len(CAMERAS) + 1      # every camera at half size, plus a full-detail crop of main
 
 def views(pictures):
-    """800x480 RGB pictures by camera name -> (VIEWS, 3, 200, 400) uint8. Already-halved pictures are used as they are."""
+    """RGB pictures by camera name -> (VIEWS, 3, 200, 400) uint8. Mixed native sizes are resized first."""
     out = []
     for name in CAMERAS:
         p = pictures[name]
         half = p if p.shape[1] == 400 else cv2.resize(p, (400, 240), interpolation=cv2.INTER_AREA)
         out.append(half[20:220])
-    out.append(pictures["front"][70:270, 200:600])
+    main = pictures[MAIN]
+    if main.shape[1] != 800:
+        main = cv2.resize(main, (800, 480), interpolation=cv2.INTER_AREA)
+    out.append(main[70:270, 200:600])
     return np.stack(out).transpose(0, 3, 1, 2)
 
 class Brain(nn.Module):
@@ -55,3 +59,15 @@ class Brain(nn.Module):
         path = answers[torch.arange(n, device=command.device), command].view(-1, len(TIMES), 2) * 10
         # notice: [car logit, car distance / FAR, red logit, red distance / FAR]
         return path, self.notice(seen)
+
+    def load_backbone(self, file, device="cpu"):
+        """Copy only the ResNet-18 eyes (and ImageNet mean/spread) from an older checkpoint."""
+        old = torch.load(file, map_location=device)
+        mine = self.state_dict()
+        take = {k: v for k, v in old.items() if k in mine and mine[k].shape == v.shape
+                and (k.startswith("eyes.") or k in ("mean", "spread"))}
+        if not any(k.startswith("eyes.") for k in take):
+            raise RuntimeError(f"{file} has no compatible ResNet-18 backbone")
+        mine.update(take)
+        self.load_state_dict(mine)
+        return len(take)

@@ -1,8 +1,9 @@
-"""The in-car FSD screen (3D lane/car view plus navigation map), drawn with pygame and warped onto the dashboard.
-Used by car.cockpit.
+"""The Tesla-style FSD screen (3D lane/car view plus navigation map), drawn with pygame.
+
+Fed by jaywalk's lane and object streams, already in the car's frame: x ahead, y to the right.
+Used by car.watch and exam.test --watch.
 """
 import math
-import cv2
 import numpy as np
 import pygame
 
@@ -10,27 +11,6 @@ W, H = 760, 460
 SIZES = {"split": 340, "car": W, "map": 0}
 TILT = math.radians(24)
 BLUE = (60, 140, 255)
-
-def load_lanes(world_map):
-    lines = []
-    for w in world_map.generate_waypoints(3.0):
-        if w.is_junction:
-            continue
-        place = w.transform.location
-        yaw = math.radians(w.transform.rotation.yaw)
-        fx, fy = math.cos(yaw), math.sin(yaw)
-        for side in (-1, 1):
-            x = place.x - fy * side * w.lane_width / 2
-            y = place.y + fx * side * w.lane_width / 2
-            lines.append([x, y, x + fx * 2, y + fy * 2])
-    return np.array(lines)
-
-def to_car(points, here):
-    yaw = math.radians(here.rotation.yaw)
-    away = np.asarray(points, dtype=float).reshape(-1, 2) - [here.location.x, here.location.y]
-    ahead = away @ np.array([math.cos(yaw), math.sin(yaw)])
-    side = away @ np.array([-math.sin(yaw), math.cos(yaw)])
-    return np.column_stack([ahead, side])
 
 def project(spots, wide, up=0.0):
     a = spots[:, 0] + 10
@@ -90,7 +70,6 @@ def build_car():
     return ready
 
 CAR = build_car()
-# faces packed into flat arrays so the whole car transforms in one numpy op
 COUNTS = [len(corners) for corners, _, _ in CAR]
 POINTS = np.vstack([corners for corners, _, _ in CAR])
 FACING = np.array([facing for _, facing, _ in CAR])
@@ -118,28 +97,34 @@ def draw_car(panel, wide, ahead, side, turn, size, color, braking=False):
             paint = lamp if part == "lamp" else [v * glow[n] for v in paints[part]]
             pygame.draw.polygon(panel, paint, flat[STARTS[n]:STARTS[n] + COUNTS[n]])
 
-def draw_car_view(wide, here, lanes, cars, path, plan, speed, fsd, braking, lead, sees, font):
+def draw_lane(vis, points, wide, color, width=2):
+    pts = np.asarray(points, dtype=float).reshape(-1, 2)
+    keep = pts[:, 0] > -6
+    if keep.sum() > 1:
+        pygame.draw.lines(vis, color, False, project(pts[keep], wide).tolist(), width)
+
+def draw_car_view(wide, lanes, cars, path, plan, speed, fsd, braking, lead, sees, font):
     vis = pygame.Surface((wide, H))
     vis.fill((18, 19, 23))
-    near = lanes[np.abs(lanes[:, :2] - [here.location.x, here.location.y]).max(1) < 70]
-    start, end = to_car(near[:, :2], here), to_car(near[:, 2:], here)
-    keep = (start[:, 0] > -6) & (end[:, 0] > -6)
-    for p, q in zip(project(start[keep], wide).tolist(), project(end[keep], wide).tolist()):
-        pygame.draw.line(vis, (150, 152, 160), p, q, 2)
-    if plan is not None or len(path) > 1:
-        # the network's plan when available, otherwise the route
-        line = np.vstack([[0.0, 0.0], plan]) if plan is not None else to_car(path[:25], here)
+    for lane in lanes:
+        draw_lane(vis, lane["left"], wide, (150, 152, 160))
+        draw_lane(vis, lane["right"], wide, (150, 152, 160))
+    if plan is not None or (path is not None and len(path) > 1):
+        line = np.vstack([[0.0, 0.0], plan]) if plan is not None else np.vstack([[0.0, 0.0], path[:25]])
         line = line[line[:, 0] > -2]
         if len(line) > 1:
             pygame.draw.lines(vis, BLUE if fsd else (90, 92, 100), False, project(line, wide).tolist(), 9)
 
     found = [(0, 0, 0, (2.35, 0.94, 1.43), (235, 237, 242), braking)]
-    for n, (place, size, _) in enumerate(cars):
-        ahead, side = to_car([place.location.x, place.location.y], here)[0]
+    for n, o in enumerate(cars):
+        ahead, side = float(o["x"]), float(o["y"])
         if -5 < ahead < 60 and abs(side) < 25:
-            turn = math.radians(place.rotation.yaw - here.rotation.yaw)
+            turn = float(o.get("yaw", 0.0))
+            size = (float(o.get("length", 4.5)) / 2, float(o.get("width", 1.9)) / 2, float(o.get("height", 1.5)))
             color = (105, 150, 225) if n == lead else (128, 133, 146)
-            found.append((ahead, side, turn, (size.x, size.y, size.z * 2), color, False))
+            if o.get("kind") == "person":
+                color = (220, 140, 70)
+            found.append((ahead, side, turn, size, color, False))
     found = sorted(found, key=lambda f: math.hypot(f[0], f[1]))[:12]
     for one in sorted(found, key=lambda f: -f[0]):
         draw_car(vis, wide, *one)
@@ -149,55 +134,39 @@ def draw_car_view(wide, here, lanes, cars, path, plan, speed, fsd, braking, lead
         vis.blit(font.render(words, True, (255, 190, 90)), (18, 82 + n * 34))
     return vis
 
-def draw_nav(wide, here, roads, path, goal, text, font):
+def draw_nav(wide, lanes, path, text, font):
     nav = pygame.Surface((wide, H))
     nav.fill((34, 36, 42))
     middle = wide / 2
 
     def to_map(points):
-        p = to_car(points, here)
+        p = np.asarray(points, dtype=float).reshape(-1, 2)
         return np.column_stack([middle + p[:, 1] * 2, 330 - p[:, 0] * 2])
 
-    close = roads[np.abs(roads - [here.location.x, here.location.y]).max(1) < 280]
-    for p in to_map(close).tolist():
-        pygame.draw.circle(nav, (88, 91, 102), p, 6)
-    if len(path) > 1:
+    for lane in lanes:
+        centre = np.asarray(lane["centre"], dtype=float)
+        close = centre[np.abs(centre).max(1) < 280]
+        for p in to_map(close).tolist():
+            pygame.draw.circle(nav, (88, 91, 102), p, 6)
+    if path is not None and len(path) > 1:
         pygame.draw.lines(nav, BLUE, False, to_map(path).tolist(), 7)
-    flag = np.clip(to_map([goal.x, goal.y])[0], 12, [max(wide - 12, 12), H - 12]).tolist()
-    pygame.draw.circle(nav, (235, 70, 70), flag, 9)
+    if path is not None and len(path):
+        flag = np.clip(to_map([path[-1]])[0], 12, [max(wide - 12, 12), H - 12]).tolist()
+        pygame.draw.circle(nav, (235, 70, 70), flag, 9)
     pygame.draw.polygon(nav, (255, 255, 255), [(middle, 316), (middle - 10, 342), (middle + 10, 342)])
     nav.blit(font.render(text, True, (255, 255, 255)), (18, 14))
     return nav
 
-def draw_screen(split, here, lanes, roads, cars, path, plan, goal, speed, fsd, braking, lead, sees, text, font):
+def draw_screen(split, lanes, cars, path, plan, speed, fsd, braking, lead, sees, text, font):
     split = int(round(split))
     panel = pygame.Surface((W, H))
     if split > 0:
-        panel.blit(draw_car_view(split, here, lanes, cars, path, plan, speed, fsd, braking, lead, sees, font), (0, 0))
+        panel.blit(draw_car_view(split, lanes, cars, path, plan, speed, fsd, braking, lead, sees, font), (0, 0))
     if split < W:
-        panel.blit(draw_nav(W - split, here, roads, path, goal, text, font), (split, 0))
+        panel.blit(draw_nav(W - split, lanes, path, text, font), (split, 0))
     if split == 0:
         panel.blit(font.render(f"{speed:.0f} mph", True, (255, 255, 255)), (18, 48))
     if split == W:
         panel.blit(font.render(text, True, (255, 255, 255)), (W - 170, 14))
     pygame.draw.rect(panel, (5, 5, 6), (0, 0, W, H), 10)
     return panel
-
-def put_in_car(frame, panel, look, tilt):
-    turn, up = math.radians(look), math.radians(tilt)
-    corners = []
-    for side, down in [(0.163, 0.127), (0.548, 0.127), (0.548, 0.36), (0.163, 0.36)]:
-        level = 0.65 * math.cos(turn) + side * math.sin(turn)
-        ahead = level * math.cos(up) - down * math.sin(up)
-        below = level * math.sin(up) + down * math.cos(up)
-        across = -0.65 * math.sin(turn) + side * math.cos(turn)
-        if ahead < 0.1:
-            return frame
-        corners.append([640 + 640 * across / ahead, 360 + 640 * below / ahead])
-    shape = cv2.getPerspectiveTransform(np.float32([[0, 0], [W, 0], [W, H], [0, H]]), np.float32(corners))
-    picture = np.ascontiguousarray(pygame.surfarray.array3d(panel).swapaxes(0, 1))
-    size = (frame.shape[1], frame.shape[0])
-    moved = cv2.warpPerspective(picture, shape, size, flags=cv2.INTER_AREA)
-    mask = cv2.warpPerspective(np.full((H, W), 255, np.uint8), shape, size)
-    frame[mask > 127] = moved[mask > 127]
-    return frame

@@ -1,30 +1,28 @@
-"""The car's 4 cameras, shared by the cockpit and the exam. Must match coach/coach_record.py, which makes the training data."""
-import carla
-import numpy as np
+"""Tesla-style pinhole camera rig, shared by recording, training, the agent, the exam and the watch window.
 
-WIDTH, HEIGHT = 800, 480
-MOUNTS = {           # location, yaw, pitch, fov; together they cover 360 degrees
-    "left": (carla.Location(x=0.4, y=-1.1, z=1.3), -80, -5, 100),
-    "right": (carla.Location(x=0.4, y=1.1, z=1.3), 80, -5, 100),
-    "back": (carla.Location(x=-2.2, z=1.4), 180, -5, 100),
-    "front": (carla.Location(x=1.5, z=1.6), 0, 0, 90),     # last, so the others are ready when the recorder saves on it
-}
+Jaywalk places a camera with forward / right / up from the middle of the car on the ground.
+Yaw is degrees to the right, pitch is degrees up. All lenses are pinhole: jaywalk's fisheye
+draws several views per camera and is too expensive for seven cameras on a 16 GB card.
 
-def attach(world, car, see, tick=0.0):
-    """Spawn the cameras on the car. `see(name, image)` gets every image."""
-    eyes = []
-    for name, (place, yaw, pitch, fov) in MOUNTS.items():
-        kind = world.get_blueprint_library().find("sensor.camera.rgb")
-        kind.set_attribute("image_size_x", str(WIDTH))
-        kind.set_attribute("image_size_y", str(HEIGHT))
-        kind.set_attribute("fov", str(fov))
-        kind.set_attribute("sensor_tick", str(tick))
-        kind.set_attribute("motion_blur_intensity", "0")
-        eye = world.spawn_actor(kind, carla.Transform(place, carla.Rotation(yaw=yaw, pitch=pitch)), attach_to=car)
-        eye.listen(lambda image, name=name: see(name, image))
-        eyes.append(eye)
-    return eyes
+The real Tesla wide and rear cameras are fisheye. Here they are wide pinholes instead.
+Resolutions stay modest so recording and training stay practical: main and wide at 800x480,
+the other five at 640x384.
+"""
 
-def to_rgb(image):
-    raw = np.frombuffer(image.raw_data, dtype=np.uint8).reshape(image.height, image.width, 4)
-    return raw[:, :, 2::-1].copy()
+# name, forward, right, up, yaw, pitch, fov, size
+# Windshield pair sits high and slightly ahead of the cabin centre.
+# B-pillars look forward and outward. Repeaters sit on the front fenders and look backward.
+# Rear sits above the plate.
+CAMERAS = [
+    {"name": "main", "forward": 0.85, "right": -0.04, "up": 1.42, "yaw": 0, "pitch": -1, "fov": 50, "size": [800, 480]},
+    {"name": "wide", "forward": 0.85, "right": 0.04, "up": 1.42, "yaw": 0, "pitch": -2, "fov": 120, "size": [800, 480]},
+    {"name": "pillar_left", "forward": 0.35, "right": -0.92, "up": 1.18, "yaw": -55, "pitch": -4, "fov": 90, "size": [640, 384]},
+    {"name": "pillar_right", "forward": 0.35, "right": 0.92, "up": 1.18, "yaw": 55, "pitch": -4, "fov": 90, "size": [640, 384]},
+    {"name": "repeater_left", "forward": 1.70, "right": -0.94, "up": 0.88, "yaw": -140, "pitch": -6, "fov": 80, "size": [640, 384]},
+    {"name": "repeater_right", "forward": 1.70, "right": 0.94, "up": 0.88, "yaw": 140, "pitch": -6, "fov": 80, "size": [640, 384]},
+    {"name": "rear", "forward": -2.30, "right": 0.0, "up": 0.78, "yaw": 180, "pitch": -12, "fov": 120, "size": [640, 384]},
+]
+NAMES = [c["name"] for c in CAMERAS]
+MAIN = "main"          # full-detail crop for distant lights and cars
+for camera in CAMERAS:
+    camera["lens"] = "pinhole"

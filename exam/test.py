@@ -1,308 +1,128 @@
-"""The exam: the camera network drives 20 fixed trips in held-out Town05 with traffic, graded by the simulator.
+"""The exam: the camera network drives a fixed set of jaywalk routes in NYC and SF.
 
-python -m exam.test            run the exam (20-40 min)
-python -m exam.test --watch    spectator camera follows the car
+python -m exam.test            run the exam
+python -m exam.test --watch    open the FSD window while it drives
 
-Close the cockpit first. Trips are cached in exam/test_trips.json; results append to logs/test_results.csv.
+Trips are cached in exam/test_trips.json; results append to logs/jaywalk_exam.csv.
+The camera network sees only cameras, speed and the route. The score uses jaywalk's own judge.
 """
 import json
-import math
 import os
-import random
 import sys
 import time
-import carla
-import numpy as np
-from driver.pilot import Pilot, pedals
-from car.cameras import attach, to_rgb, MOUNTS
-from car.traffic import add_traffic, load_lights, how_far, past_start
-from paths import MODELS, LOGS, EXAM
-sys.path.append(r"C:\CARLA\PythonAPI\carla")
-from agents.navigation.global_route_planner import GlobalRoutePlanner
+from car.sim import make_scene, open_world, pictures_of
+from driver.agent import Driver
+from driver.labels import command_of
+from paths import EXAM, LOGS, MODELS, use_jaywalk
 
-TOWN = "Town05"        # held out: never record, take over or run lane school here
-TRIPS = 20
-TRAFFIC = 15
-SEED = 5               # same traffic every run, for comparable results
-STEP = 0.05            # s per frame
-LANE_EXIT = 1.5        # m from lane center that counts as a lane exit
-VERSION = 2            # bump when trip selection changes to re-pick test_trips.json
 WATCH = "--watch" in sys.argv
+LANE_EXIT = 1.5
 
-# ---------- connect and load the test town ----------
-client = carla.Client("localhost", 2000)
-client.set_timeout(60.0)
-world = client.get_world()
 
-def lock_step(on):
-    settings = world.get_settings()
-    settings.synchronous_mode = on
-    settings.fixed_delta_seconds = STEP if on else None
-    world.apply_settings(settings)
+def load_trips():
+    saved = json.load(open(EXAM / "test_trips.json"))
+    return saved["trips"]
 
-lock_step(False)
-if TOWN not in world.get_map().name:
-    print(f"loading {TOWN}, this can take up to a minute...")
-    world = client.load_world(TOWN)
-    time.sleep(2)
-client.set_timeout(20.0)
-for old in world.get_actors().filter("vehicle.*"):
-    old.destroy()
-time.sleep(1)
-world.freeze_all_traffic_lights(False)
 
-library = world.get_blueprint_library()
-world_map = world.get_map()
-spots = world_map.get_spawn_points()
-planner = GlobalRoutePlanner(world_map, 2.0)
-stops = load_lights(world)
+def scene_of(trip):
+    use_jaywalk()
+    from jaywalk.scene import load
+    if "scene" in trip:
+        scene = load(trip["scene"])
+        return scene.with_seed(trip.get("seed", scene.seed))
+    return make_scene(name=f"{trip['city']}_{trip['start'].replace(' ', '_')}", city=trip["city"],
+                      start=trip["start"], metres=trip.get("metres", 300), turns=trip.get("turns", []),
+                      seed=trip.get("seed", 0))
 
-# ---------- the 20 trips ----------
-def hidden_lane_change(route):
-    """True if the route shifts >1.5 m sideways in one ~2 m step (an unannounced lane change). Same as car.cockpit."""
-    for (a, _), (b, _) in zip(route, route[1:]):
-        ahead = a.transform.get_forward_vector()
-        dx = b.transform.location.x - a.transform.location.x
-        dy = b.transform.location.y - a.transform.location.y
-        if abs(ahead.x * dy - ahead.y * dx) > 1.5:
-            return True
-    return False
 
-def good_route(route, start):
-    """300 m-1 km, no lane changes (not supported yet), and starting at the spawn point in the same lane and direction."""
-    if not (150 <= len(route) <= 500):
-        return False
-    first = route[0][0].transform
-    if first.location.distance(start.location) > 1.5:
-        return False
-    turn = abs((first.rotation.yaw - start.rotation.yaw + 180) % 360 - 180)
-    return turn < 20 and not any(p[1].value in (5, 6) for p in route) and not hidden_lane_change(route)
+def drive_trip(trip, driver, watch=False):
+    """Drive one trip; returns jaywalk's score plus lane-exit counts."""
+    scene = scene_of(trip)
+    driver.reset(type("info", (), {"vehicle": None, "cameras": {}, "hz": driver.hz})())
+    lane_exits, out_of_lane = 0, False
+    window = None
+    if watch:
+        from car.watch import Watch
+        window = Watch()
+    with open_world(scene, watch=False) as world:
+        driver.reset(type("info", (), {"vehicle": world.vehicle, "cameras": {}, "hz": driver.hz})())
+        asked, control = 0, None
+        while not world.done:
+            state = world.state
+            if asked % max(1, int(round(20 / driver.hz))) == 0:
+                seen = type("seen", (), {"images": state.images, "speed": state.speed, "route": state.route})()
+                control = driver.act(seen)
+            asked += 1
+            lane = state.lane
+            if lane is not None:
+                side = abs(lane["offset"])
+                if side > LANE_EXIT and not out_of_lane:
+                    lane_exits += 1
+                    out_of_lane = True
+                elif side < 0.8:
+                    out_of_lane = False
+            if window is not None:
+                window.show(state, pictures_of(state), command_of(state.route), driver.pilot)
+            state = world.tick(control)
+        score = world.score
+    if window is not None:
+        window.close()
+    score = dict(score)
+    score["lane_exits"] = lane_exits
+    score["city"] = scene.city
+    score["metres"] = scene.metres
+    return score
 
-def make_trips():
-    picker = random.Random(SEED)
-    trips = []
-    for _ in range(20000):
-        if len(trips) == TRIPS:
-            break
-        a, b = picker.randrange(len(spots)), picker.randrange(len(spots))
-        if a == b or any(a == t["start"] for t in trips):
-            continue
-        if good_route(planner.trace_route(spots[a].location, spots[b].location), spots[a]):
-            trips.append({"start": a, "goal": b})
-    return trips
 
-saved = json.load(open(EXAM / "test_trips.json")) if os.path.exists(EXAM / "test_trips.json") else None
-if saved and saved["town"] == TOWN and saved.get("version") == VERSION:
-    trips = saved["trips"]
-else:
-    print("picking the 20 exam trips (only happens once)...")
-    trips = make_trips()
-    json.dump({"town": TOWN, "version": VERSION, "trips": trips}, open(EXAM / "test_trips.json", "w"), indent=1)
-print(f"exam: {len(trips)} trips in {TOWN}")
-
-# ---------- car, camera, crash sensor, traffic ----------
-pilot = Pilot()
-tesla = library.find("vehicle.tesla.model3")
-tesla.set_attribute("role_name", "hero")
-car = world.spawn_actor(tesla, spots[trips[0]["start"]])
-pictures = {name: {} for name in MOUNTS}
-eyes = attach(world, car, lambda name, image: pictures[name].__setitem__(image.frame, image))
-crashed = []
-bumper = world.spawn_actor(library.find("sensor.other.collision"), carla.Transform(), attach_to=car)
-bumper.listen(lambda event: crashed.append(event.other_actor.type_id))
-
-random.seed(SEED)
-manager, traffic = add_traffic(client, world, TRAFFIC, spots[trips[0]["start"]])
-manager.set_random_device_seed(SEED)
-lock_step(True)
-manager.set_synchronous_mode(True)
-
-def tick():
-    """Advance one frame and return its images (RGB, by camera name)."""
-    frame = world.tick()
+def main():
+    if not os.path.exists(MODELS / "brain.pt"):
+        raise SystemExit("no models/jaywalk/brain.pt yet. Train with python -m driver.train --fresh")
+    use_jaywalk()
+    trips = load_trips()
+    print(f"exam: {len(trips)} jaywalk drives")
+    driver = Driver()
+    driver.setup()
+    results = []
     began = time.time()
-    out = {}
-    for name, images in pictures.items():
-        while frame not in images:
-            if time.time() - began > 10:
-                raise RuntimeError("the cameras stopped sending pictures")
-            time.sleep(0.001)
-        out[name] = to_rgb(images[frame])
-        for old in [k for k in list(images) if k <= frame]:
-            del images[old]
-    return out
+    try:
+        for n, trip in enumerate(trips):
+            r = drive_trip(trip, driver, WATCH)
+            results.append(r)
+            extra = []
+            if r["lane_exits"]:
+                extra.append(f"{r['lane_exits']} lane exits")
+            if r["red_lights"]:
+                extra.append(f"ran {r['red_lights']} red")
+            name = trip.get("scene") or f"{trip['city']} {trip['start']}"
+            print(f"trip {n + 1:2}: {r['end']:12} {r['score']:5.1f}  {r['route']:5.1f}% of {name}"
+                  + (f"   ({', '.join(extra)})" if extra else ""))
+    except KeyboardInterrupt:
+        print("\nexam stopped early")
 
-def stop_ahead(path, here):
-    """Next stop point on the route, any light color: (index, meters to it) or (None, 999)."""
-    path = path[:25]
-    if len(path) < 2:
-        return None, 999
-    along = how_far(path) - past_start(path, here)
-    best, gap_best = None, 999
-    for n, (light, spot) in enumerate(stops):
-        away = np.hypot(path[:, 0] - spot[0], path[:, 1] - spot[1])
-        i = int(away.argmin())
-        gap = along[i] - 2.4
-        if away[i] < 1.8 and -1 < gap < gap_best:
-            best, gap_best = n, gap
-    return best, gap_best
-
-def side_offset(waypoint, here):
-    """Signed lateral offset (m) from the lane center."""
-    ahead = waypoint.transform.get_forward_vector()
-    dx = here.location.x - waypoint.transform.location.x
-    dy = here.location.y - waypoint.transform.location.y
-    return ahead.x * dy - ahead.y * dx
-
-def place_car(spot):
-    """Teleport to the trip start once nearby traffic has cleared."""
-    for _ in range(int(10 / STEP)):
-        near = [a for a in world.get_actors().filter("vehicle.*")
-                if a.id != car.id and a.get_location().distance(spot.location) < 8]
-        if not near:
-            break
-        tick()
-    car.set_target_velocity(carla.Vector3D(0, 0, 0))
-    car.apply_control(carla.VehicleControl(brake=1.0))
-    car.set_transform(spot)
-    for _ in range(20):
-        tick()
-    crashed.clear()
-
-def drive_trip(trip):
-    """Drive one trip; returns its outcome and stats."""
-    start, goal = spots[trip["start"]], spots[trip["goal"]].location
-    place_car(start)
-    route = planner.trace_route(start.location, goal)
-    length = len(route) * 2.0
-    limit = length / 4 + 60          # fail below ~9 mph average, lights included
-    pilot.steer = 0.0
-    pilot.sure = {"car": 0.0, "red": 0.0}
-    step = frames = still = 0
-    meters = 0.0
-    lane_exits = red_runs = 0
-    out_of_lane = False
-    last_stop, last_gap, last_red = None, 999, False
-    smooth = 1 - (1 - 0.25) ** (STEP * 60)    # match the cockpit's steering smoothing
-    picture = tick()
-    result = "too slow"
-    here = car.get_transform()
-    if route[0][0].transform.location.distance(here.location) > 3:
-        return {"result": "bad start (not counted)", "meters": 0.0, "seconds": 0.0, "route": length,
-                "lane_exits": 0, "red_runs": 0}
-
-    while frames * STEP < limit:
-        here = car.get_transform()
-        v = car.get_velocity()
-        speed = math.hypot(v.x, v.y)
-        nearby = range(step, min(step + 15, len(route)))
-        step = min(nearby, key=lambda i: route[i][0].transform.location.distance(here.location))
-        off = route[step][0].transform.location.distance(here.location)
-
-        if crashed:
-            result = "crashed into " + crashed[0]
-            break
-        if step >= len(route) - 5:
-            result = "arrived"
-            break
-        if off > 8:
-            result = "lost the route"
-            break
-
-        # lane exit, counted once until back within 0.8 m of center
-        side = abs(side_offset(route[step][0], here))
-        if side > LANE_EXIT and not out_of_lane:
-            lane_exits += 1
-            out_of_lane = True
-        elif side < 0.8:
-            out_of_lane = False
-
-        # red run: passed the stop point it was approaching (<3 m away) while that light was red
-        path = np.array([[p[0].transform.location.x, p[0].transform.location.y] for p in route[step:step + 100]])
-        stop, gap = stop_ahead(path, here)
-        if last_stop is not None and stop != last_stop and last_gap < 3 and last_red and speed > 1.0:
-            red_runs += 1
-        if stop is not None:
-            red_now = stops[stop][0].get_state() == carla.TrafficLightState.Red
-        else:
-            red_now = False
-        last_stop, last_gap, last_red = stop, gap, red_now
-
-        # stuck: 20 s stationary when not at a red; waiting behind traffic counts, since
-        # traffic-manager cars always move eventually
-        waiting_at_red = stop is not None and gap < 15 and red_now
-        still = still + 1 if speed < 0.3 and not waiting_at_red else 0
-        if still * STEP > 20:
-            result = "stuck"
-            break
-
-        turns = [p[1].value for p in route[step:step + 12] if p[1].value in (1, 2, 3)]
-        command = turns[0] if turns else 0
-        steer, target_speed, _ = pilot.drive(picture, speed, command, smooth)
-        gas, brake = pedals(target_speed, speed)
-        car.apply_control(carla.VehicleControl(throttle=gas, steer=steer, brake=brake))
-        meters += speed * STEP
-
-        if WATCH:
-            yaw = math.radians(here.rotation.yaw)
-            spot = carla.Location(here.location.x - 8 * math.cos(yaw), here.location.y - 8 * math.sin(yaw), here.location.z + 4)
-            world.get_spectator().set_transform(carla.Transform(spot, carla.Rotation(pitch=-15, yaw=here.rotation.yaw)))
-
-        picture = tick()
-        frames += 1
-
-    car.apply_control(carla.VehicleControl(brake=1.0))
-    return {"result": result, "meters": meters, "seconds": frames * STEP, "route": length,
-            "lane_exits": lane_exits, "red_runs": red_runs}
-
-# ---------- run the exam ----------
-results = []
-began = time.time()
-try:
-    for n, trip in enumerate(trips):
-        r = drive_trip(trip)
-        results.append(r)
-        extra = []
-        if r["lane_exits"]:
-            extra.append(f"{r['lane_exits']} lane exits")
-        if r["red_runs"]:
-            extra.append(f"ran {r['red_runs']} red")
-        print(f"trip {n + 1:2}: {r['result']:28} {r['meters']:5.0f} of {r['route']:.0f} m in {r['seconds']:4.0f} s"
-              + (f"   ({', '.join(extra)})" if extra else ""))
-finally:
-    manager.set_synchronous_mode(False)
-    lock_step(False)
-    for sensor in eyes + [bumper]:
-        sensor.stop()
-        sensor.destroy()
-    client.apply_batch([carla.command.DestroyActor(a) for a in traffic])
-    car.destroy()
-
-bad = [r for r in results if r["result"].startswith("bad start")]
-if bad:
-    print(f"\n{len(bad)} trips didn't start where the car was parked, so they don't count. Tell Claude.")
-results = [r for r in results if not r["result"].startswith("bad start")]
-if results:
+    if not results:
+        return
     done = len(results)
-    arrived = sum(r["result"] == "arrived" for r in results)
-    crashes = sum(r["result"].startswith("crashed") for r in results)
-    stuck = sum(r["result"] == "stuck" for r in results)
-    slow = sum(r["result"] == "too slow" for r in results)
-    lost = sum(r["result"] == "lost the route" for r in results)
-    reds = sum(r["red_runs"] for r in results)
+    arrived = sum(r["end"] == "goal" for r in results)
+    crashes = sum(r["end"] == "crash" for r in results)
+    stuck = sum(r["end"] == "stuck" for r in results)
+    slow = sum(r["end"] == "time" for r in results)
+    lost = sum(r["end"] == "lost" for r in results)
+    reds = sum(r["red_lights"] for r in results)
     exits = sum(r["lane_exits"] for r in results)
-    km = sum(r["meters"] for r in results) / 1000
-    trips_done = [r for r in results if r["result"] == "arrived"]
-    mph = (sum(r["meters"] for r in trips_done) / max(sum(r["seconds"] for r in trips_done), 1)) * 2.237
-    print(f"\nEXAM ({TOWN}, {done} trips, {(time.time() - began) / 60:.0f} min):")
-    print(f"  arrived {arrived}/{done}, crashed {crashes}, stuck {stuck}, too slow {slow}, lost {lost}")
-    print(f"  ran {reds} red lights, left the lane {exits} times in {km:.1f} km")
-    print(f"  average speed on finished trips: {mph:.0f} mph")
+    mean = sum(r["score"] for r in results) / done
+    print(f"\nEXAM ({done} drives, {(time.time() - began) / 60:.0f} min):")
+    print(f"  arrived {arrived}/{done}, crashed {crashes}, stuck {stuck}, time {slow}, lost {lost}")
+    print(f"  ran {reds} red lights, left the lane {exits} times, mean score {mean:.1f}")
     brain_time = time.strftime("%m-%d %H:%M", time.localtime(os.path.getmtime(MODELS / "brain.pt")))
-    new = not os.path.exists(LOGS / "test_results.csv")
-    with open(LOGS / "test_results.csv", "a") as f:
+    path = LOGS / "jaywalk_exam.csv"
+    new = not path.exists()
+    with open(path, "a") as f:
         if new:
-            f.write("when,town,brain saved,trips,arrived,crashed,stuck,too slow,lost,red lights run,lane exits,km,mph\n")
-        f.write(f"{time.strftime('%m-%d %H:%M')},{TOWN},{brain_time},{done},{arrived},{crashes},{stuck},{slow},{lost},"
-                f"{reds},{exits},{km:.1f},{mph:.0f}\n")
-    print("  saved to logs/test_results.csv")
+            f.write("when,brain saved,trips,arrived,crashed,stuck,time,lost,red lights run,lane exits,score\n")
+        f.write(f"{time.strftime('%m-%d %H:%M')},{brain_time},{done},{arrived},{crashes},{stuck},{slow},{lost},"
+                f"{reds},{exits},{mean:.1f}\n")
+    print("  saved to logs/jaywalk_exam.csv")
+
+
+if __name__ == "__main__":
+    main()
