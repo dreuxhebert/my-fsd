@@ -1,6 +1,5 @@
 """Shared jaywalk helpers: open a world, pick a drive, save camera pictures the trainer can read."""
 import math
-import random
 from types import SimpleNamespace
 import cv2
 import numpy as np
@@ -13,7 +12,7 @@ HZ = 20
 EVERY = 4                 # save every 4th tick: 5 Hz, same as the CARLA coach recorder
 HOLD = 100                # ticks a frame waits (5 s), so the lead-up to a crash can be dropped
 FUTURE = [10, 20, 30, 40] # ticks ahead for d0-d3 at 20 Hz
-VEHICLE = "sedan"
+VEHICLE = "electric"      # the most Tesla-like one; every camera has a clear view on it
 MIN_FREE = 50e9
 
 # Exam streets and scenes stay out of recording, so the exam is not a replay of training roads.
@@ -23,11 +22,13 @@ HOLD_OUT = {
            "Valencia Street", "Columbus Avenue"},
 }
 
+NOT_STREETS = ("driveway", "pathway", "trail", "highway", "expressway", "parkway", "fdr", "bridge")
 
-def open_world(scene, images=True, watch=False):
+
+def open_world(scene, images=True, watch=False, cameras=CAMERAS):
     use_jaywalk()
     from jaywalk import World
-    return World(scene, cameras=CAMERAS, images=images, hz=HZ, watch=watch)
+    return World(scene, cameras=cameras, images=images, hz=HZ, watch=watch)
 
 
 def make_scene(**options):
@@ -37,46 +38,34 @@ def make_scene(**options):
     return Scene(**options)
 
 
-def streets(city_name, held_out=True):
-    """Start streets long enough for a town drive. Exam streets can be left out."""
+def starts(city_name):
+    """Every place a drive can start: (street, spot). Exam streets, highways and driveways are left out."""
     use_jaywalk()
     from jaywalk.city import city
-    skip = HOLD_OUT.get(city_name, set()) if held_out else set()
-    out = []
-    for name, spots in city(city_name).streets().items():
-        if name in skip:
-            continue
-        if max(s["metres"] for s in spots) >= 180:
-            out.append(name)
-    return out
+    skip = HOLD_OUT.get(city_name, set())
+    return [(name, spot) for name, spots in city(city_name).streets().items()
+            if name not in skip and not any(word in name.lower() for word in NOT_STREETS)
+            for spot in spots if spot["metres"] >= 180]
 
 
 def random_drive(picker, city_name=None):
-    """A varied NYC or SF drive: street, length, turns, traffic, hour and seed."""
+    """A varied NYC or SF drive: start, length, turns, traffic, hour and seed."""
     city_name = city_name or picker.choice(["nyc", "sf"])
-    names = streets(city_name)
-    turns_choices = [[], ["straight"], ["left"], ["right"], ["straight", "left"], ["straight", "right"],
-                     ["left", "straight"], ["right", "straight"]]
-    last = None
-    for _ in range(40):
-        start = picker.choice(names)
-        turns = picker.choice(turns_choices)
-        metres = picker.choice([220, 280, 340, 400, 480])
-        try:
-            scene = make_scene(
-                name=f"{city_name}_{start.replace(' ', '_')}",
-                city=city_name, start=start, metres=metres, turns=turns,
-                seed=picker.randrange(1, 10_000),
-                cars=picker.choice([12, 20, 30, 45, 70]),
-                people=picker.choice([20, 40, 70, 110]),
-                hour=picker.choice([None, None, 8.5, 15.5, 21.0]),
-                speed=picker.choice([0, 0, 4, 6]),
-            )
-            scene.place()
-            return scene
-        except Exception as problem:
-            last = problem
-    raise RuntimeError(f"could not pick a drive in {city_name}: {last}")
+    street, spot = picker.choice(starts(city_name))
+    # first turn has to be possible from this lane, and two turns need a longer route
+    first = {"left": ["left", "straight"], "right": ["right", "straight"]}.get(spot["lane"], ["left", "right", "straight"])
+    turns = picker.choice([[], [picker.choice(first)], [picker.choice(first)],
+                           [picker.choice(first), picker.choice(["left", "right", "straight"])]])
+    return make_scene(
+        name=f"{city_name}_{street.replace(' ', '_')}",
+        city=city_name, start={k: spot[k] for k in ("x", "z", "yaw")},
+        metres=picker.choice([[300, 400, 500], [400, 500, 600], [600, 700, 800]][len(turns)]), turns=turns,
+        seed=picker.randrange(1, 10_000),
+        cars=picker.choice([12, 20, 30, 45, 70]),
+        people=picker.choice([20, 40, 70, 110]),
+        hour=picker.choice([None, None, 8.5, 15.5, 21.0]),
+        speed=picker.choice([0, 0, 4, 6]),
+    )
 
 
 def pictures_of(state):

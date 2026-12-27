@@ -129,7 +129,7 @@ def draw_car_view(wide, lanes, cars, path, plan, speed, fsd, braking, lead, sees
     for one in sorted(found, key=lambda f: -f[0]):
         draw_car(vis, wide, *one)
     vis.blit(font.render(f"{speed:.0f} mph", True, (255, 255, 255)), (18, 14))
-    vis.blit(font.render("FSD" if fsd else "Manual", True, BLUE if fsd else (140, 140, 150)), (18, 48))
+    vis.blit(font.render("FSD" if fsd else "Coach", True, BLUE if fsd else (140, 140, 150)), (18, 48))
     for n, words in enumerate(sees):
         vis.blit(font.render(words, True, (255, 190, 90)), (18, 82 + n * 34))
     return vis
