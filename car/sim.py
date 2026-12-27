@@ -11,7 +11,7 @@ from paths import use_jaywalk
 
 HZ = 20
 EVERY = 4                 # save every 4th tick: 5 Hz, same as the CARLA coach recorder
-HOLD = 50                 # ticks a frame waits so the next 2 s are known
+HOLD = 100                # ticks a frame waits (5 s), so the lead-up to a crash can be dropped
 FUTURE = [10, 20, 30, 40] # ticks ahead for d0-d3 at 20 Hz
 VEHICLE = "sedan"
 MIN_FREE = 50e9

@@ -8,7 +8,7 @@ from driver.model import Brain, FAR, views
 from paths import MODELS
 
 WHEELBASE = 2.9      # m
-MAX_ANGLE = 1.22     # rad, front-wheel angle at full lock
+MAX_ANGLE = 0.62     # rad, front-wheel angle at full lock in jaywalk (CARLA was 1.22)
 
 def aim(spot):
     """Pure-pursuit steering through one point (m ahead, m right)."""

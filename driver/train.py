@@ -104,10 +104,10 @@ def kind_of(speed, path):
     return "turning" if abs(path[3][1]) > 2 else "cruising"
 
 def load(name):
-    """All views of one moment. Main is decoded full size for the crop; the others can be halved."""
+    """All views of one moment. Only wide is decoded at half size: it is twice the 400x240 the network sees."""
     pictures = {}
     for camera in CAMERAS:
-        how = cv2.IMREAD_COLOR if camera == MAIN else cv2.IMREAD_REDUCED_COLOR_2
+        how = cv2.IMREAD_REDUCED_COLOR_2 if camera == "wide" else cv2.IMREAD_COLOR
         picture = cv2.imread(f"{name}_{camera}.jpg", how)
         if picture is None:
             raise FileNotFoundError(f"{name}_{camera}.jpg is missing or broken")
@@ -172,10 +172,10 @@ def train(rounds=20, fresh=False, lr=None, from_carla=False):
             return
         print("continuing from the last models/jaywalk/brain.pt")
     # lower LR when fine-tuning, to avoid forgetting
-    top = lr or (3e-4 if fresh and start is None else 3e-5)
+    top = lr or (3e-4 if fresh else 3e-5)
     optimizer = torch.optim.AdamW(brain.parameters(), lr=top, weight_decay=1e-3)
     plan = torch.optim.lr_scheduler.OneCycleLR(optimizer, max_lr=top, total_steps=rounds * STEPS,
-                                               pct_start=0.1 if fresh and start is None else 0.05)
+                                               pct_start=0.1 if fresh else 0.05)
     pool = ThreadPoolExecutor(WORKERS)
     ahead = ThreadPoolExecutor(3)
 

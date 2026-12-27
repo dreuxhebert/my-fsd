@@ -79,14 +79,15 @@ def record_drive(scene, teacher, saver, stop_at, totals):
     with open_world(scene) as world:
         teacher.reset(type("info", (), {"vehicle": world.vehicle})())
         saver.new_episode()
+        saver.meters.append(world.state.driven)      # so the first frame has a starting point
         count = 0
         while not world.done and time.time() < stop_at:
             state = world.state
             control = teacher.act(rules_view(state))
             # Occasional steering bumps, so the data includes recovering from a drift
             if random.random() < 1 / 120:
-                weave = random.uniform(-0.16, 0.16)
-            weave *= 0.88
+                weave = random.uniform(-0.3, 0.3)
+            weave *= 0.94
             control.steer = float(max(-1, min(1, control.steer + weave)))
             if count % EVERY == 0 and len(state.route) > 2:
                 pictures = pictures_of(state)
@@ -96,7 +97,8 @@ def record_drive(scene, teacher, saver, stop_at, totals):
             saver.flush(HOLD)
             totals["steps"] += 1
             count += 1
-        saver.flush(FUTURE[-1])
+        if world.done not in ("crash", "lost", "stuck"):     # after a mistake, the last 5 s are dropped
+            saver.flush(FUTURE[-1])
         totals["ends"][world.score["end"] if world.score else "stopped"] += 1
         return world.score
 

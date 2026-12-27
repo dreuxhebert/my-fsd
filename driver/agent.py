@@ -19,7 +19,7 @@ from paths import MODELS, use_jaywalk
 use_jaywalk()
 from jaywalk import Agent, Control
 
-SMOOTH = 1 - (1 - 0.25) ** (10 / 60)     # steering smoothing at 10 Hz, same feel as the old cockpit
+SMOOTH = 1 - (1 - 0.25) ** (60 / 10)     # steering smoothing at 10 Hz, same feel as the old cockpit
 
 
 class Driver(Agent):
