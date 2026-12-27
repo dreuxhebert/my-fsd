@@ -23,8 +23,6 @@ from driver.agent import Driver
 from driver.labels import teacher_plan
 from paths import LOGS, MODELS, RULES, use_jaywalk
 
-SMOOTH = 1 - (1 - 0.25) ** (10 / 60)
-
 
 class LabelSaver(Saver):
     """Correction rows already know the next 2 s, because Rules says how far the car should travel."""
