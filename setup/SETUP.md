@@ -2,13 +2,13 @@
 
 This project does not vendor jaywalk or the city assets. The cities have no stated licence, so they stay in your own jaywalk checkout.
 
-The owner already has jaywalk at `C:\Users\dreux\jaywalk` with `.venv\Scripts\python.exe` and a local Windows patch. To reproduce that setup:
+Default location is `%USERPROFILE%\jaywalk` (`~/jaywalk`). Set `JAYWALK` if you put it somewhere else. To reproduce a Windows setup:
 
 1. Clone jaywalk next to this repo, or anywhere you like:
 
 ```text
-git clone https://github.com/nuwandavek/jaywalk C:\Users\dreux\jaywalk
-cd C:\Users\dreux\jaywalk
+git clone https://github.com/nuwandavek/jaywalk %USERPROFILE%\jaywalk
+cd %USERPROFILE%\jaywalk
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -e .
 ```
@@ -29,21 +29,21 @@ The headless shell on Windows ships without those DLLs, so WebGPU cannot create 
 4. Point this project at jaywalk. Any one of these works:
 
 ```text
-set JAYWALK=C:\Users\dreux\jaywalk
+set JAYWALK=%USERPROFILE%\jaywalk
 ```
 
-or write that path into `jaywalk_home.txt` in this repo (the file is gitignored).
+or write that path into `jaywalk_home.txt` in this repo (the file is gitignored). If jaywalk is already at `~/jaywalk`, you can skip this step.
 
 5. Install this project's Python packages into the interpreter you will run. The jaywalk venv is a good choice:
 
 ```text
-C:\Users\dreux\jaywalk\.venv\Scripts\python.exe -m pip install torch torchvision opencv-python pygame numpy pillow pyyaml websockets
+%USERPROFILE%\jaywalk\.venv\Scripts\python.exe -m pip install torch torchvision opencv-python pygame numpy pillow pyyaml websockets
 ```
 
 Then, from this repo:
 
 ```text
-C:\Users\dreux\jaywalk\.venv\Scripts\python.exe -m coach.record --hours 0.2
+%USERPROFILE%\jaywalk\.venv\Scripts\python.exe -m coach.record --hours 0.2
 ```
 
 ffmpeg is only needed if you also run jaywalk's own `sim --show` videos. Recording writes JPEGs.

@@ -1,10 +1,10 @@
 # Reproduce the Windows jaywalk setup used by this project.
 # Run from the my-fsd folder:
 #   powershell -File setup\setup_windows.ps1
-#   powershell -File setup\setup_windows.ps1 -Jaywalk C:\Users\dreux\jaywalk
+#   powershell -File setup\setup_windows.ps1 -Jaywalk $HOME\jaywalk
 
 param(
-    [string]$Jaywalk = $(if ($env:JAYWALK) { $env:JAYWALK } else { "C:\Users\dreux\jaywalk" })
+    [string]$Jaywalk = $(if ($env:JAYWALK) { $env:JAYWALK } else { Join-Path $HOME "jaywalk" })
 )
 
 $ErrorActionPreference = "Stop"

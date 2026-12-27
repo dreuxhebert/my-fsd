@@ -80,7 +80,7 @@ This jaywalk exam has not been run yet. The last CARLA exam, kept on the `carla`
 | `repeater_left` / `repeater_right` | front fender, looking back | ±140° | 80° | 640×384 |
 | `rear` | above the plate | 180° | 120° | 640×384 |
 
-Tesla also has a narrow 35° windshield camera. This rig leaves it out: the owner asked for main and wide, and the main crop already covers distant lights.
+Tesla also has a narrow 35° windshield camera. I left it out: main and wide already cover the near and mid field, and the main crop is there for distant lights.
 
 **bfloat16 training speedup.** Student training was slow with the GPU half idle. I timed each part in `driver/speed.py`. Switching mixed precision from float16 to bfloat16 made each training step about 6.5× faster on the CARLA setup. `driver/train.py` still trains with bfloat16.
 
@@ -107,7 +107,7 @@ The end goal is still a spoken multi-step instruction: pull into the driveway, w
 
 ## How to run
 
-This repo is set up for **Windows 11**. Jaywalk lives outside the repo, default `C:\Users\dreux\jaywalk`, or whatever `JAYWALK` points at. Setup notes are in `setup/SETUP.md`. Driving data and trained weights stay off git.
+This repo is set up for **Windows 11**. Jaywalk lives outside the repo, default `~/jaywalk` (`Path.home() / "jaywalk"`), or whatever `JAYWALK` points at. Setup notes are in `setup/SETUP.md`. Driving data and trained weights stay off git.
 
 Python packages the code imports: `torch`, `torchvision`, `pygame`, `numpy`, `opencv-python`, `pillow`, `pyyaml`, `websockets`. Jaywalk's own venv already has the last four.
 

@@ -22,20 +22,20 @@ LOGS.mkdir(exist_ok=True)
 
 
 def jaywalk_root():
-    """Where jaywalk is installed. JAYWALK wins, then jaywalk_home.txt, then the usual Windows folder."""
+    """Where jaywalk is installed. JAYWALK wins, then jaywalk_home.txt, then ~/jaywalk."""
     env = os.environ.get("JAYWALK")
     if env:
         return Path(env)
     hint = ROOT / "jaywalk_home.txt"
     if hint.is_file():
         return Path(hint.read_text(encoding="utf-8").strip())
-    windows = Path(r"C:\Users\dreux\jaywalk")
-    if windows.is_dir():
-        return windows
+    home = Path.home() / "jaywalk"
+    if home.is_dir():
+        return home
     sibling = ROOT.parent / "jaywalk"
     if sibling.is_dir():
         return sibling
-    raise SystemExit("jaywalk was not found. Set JAYWALK to its folder, for example C:\\Users\\dreux\\jaywalk")
+    raise SystemExit("jaywalk was not found. Set JAYWALK to its folder, for example ~/jaywalk")
 
 
 def use_jaywalk():
