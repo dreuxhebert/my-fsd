@@ -6,11 +6,7 @@ Built with a lot of AI help on the code. I set the direction, run every experime
 
 ## Demo
 
-Demo clips stay on my machine for now (`videos/` is gitignored). Drop files in and replace the placeholders below.
-
-> **Placeholder:** GIF or short video of the camera network driving in jaywalk (Tesla-style cameras, FSD screen, traffic, a red-light stop).
->
-> Suggested file: `docs/demo-fsd.gif` or a hosted video link.
+Demo clips stay on my machine for now (`videos/` is gitignored).
 
 Until those exist, you can watch a live run with the commands in [How to run](#how-to-run).
 
