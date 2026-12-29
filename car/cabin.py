@@ -38,7 +38,7 @@ GRIP = 28                                    # hands sit this many degrees above
 SLIP = 50                                    # past about this many degrees the wheel slides through the hands
 POSES = np.linspace(-1, 1, 61)
 
-SCREEN = np.array([0.70, 0.445, 0.320])      # middle of the touchscreen
+SCREEN = np.array([0.70, 0.445, 0.345])      # middle of the touchscreen
 SCREEN_SIZE = (0.40, 0.242)
 SCREEN_TURN = math.radians(8)                # turned a little toward the driver
 
@@ -156,12 +156,15 @@ def smooth_line(points, many):
     return np.column_stack([np.interp(t, s, p[:, k]) for k in range(p.shape[1])])
 
 
+DASH = -0.07                                             # moves the whole dash up or down
+
+
 def across(line, mesh, kind, x0=-0.80, x1=0.80, many=80):
     """Pull a side view (back, up) through the width of the car. The dash wraps around a little at the ends."""
     x = np.linspace(x0, x1, many)
     p = np.zeros((len(line), many, 3))
     p[..., 0] = x
-    p[..., 1] = line[:, None, 1]
+    p[..., 1] = line[:, None, 1] + DASH
     p[..., 2] = line[:, None, 0] + 0.055 * np.abs(x / 0.75) ** 2.6
     mesh.sheet(p - SEAT, kind, flip=True)
 
@@ -440,7 +443,7 @@ class Painter:
         self.last["feels"].write(np.array([STUFF[names[min(n, len(names) - 1)]][1:] for n in range(20)], "f4").tobytes())
         self.last["kinds"].write(np.array([KIND[k] for k in ("wood", "pad", "leather", "cuff", "sleeve", "skin")], "i4").tobytes())
         x = np.linspace(-0.73, 0.73, 48)
-        self.last["strip"].write((np.column_stack([x, np.full(48, STRIP[1]), STRIP[0] + 0.055 * np.abs(x / 0.75) ** 2.6 + 0.004]) - SEAT).astype("f4").tobytes())
+        self.last["strip"].write((np.column_stack([x, np.full(48, STRIP[1] + DASH), STRIP[0] + 0.055 * np.abs(x / 0.75) ** 2.6 + 0.004]) - SEAT).astype("f4").tobytes())
 
     @staticmethod
     def sky(many):
