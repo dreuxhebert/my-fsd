@@ -52,6 +52,17 @@ flowchart TB
 
 **Data stays split from CARLA.** Recordings go to `data/jaywalk/`. Weights go to `models/jaywalk/brain.pt`. The old CARLA folders `data/coach`, `data/drives` and `models/brain.pt` are not read, except when you pass `--from-carla` to copy the backbone.
 
+## Talking to it (first version)
+
+`python -m voice.drive`: hold Space, say "slow down to 15, then take the next left" or "stop, wait until I open the garage, then go", and the car does it.
+
+- **Speech to text** runs on the PC (faster-whisper, on the processor, so the graphics card stays free for the network).
+- **`voice/plan.py`** turns the sentence into steps from a fixed list: turn, change lanes, speed, stop, go, wait. Simple rules handle normal phrasing. If they don't understand, a small local language model can try (`voice/ask_llm.py`, through Ollama), and its answer goes through the same check.
+- **`voice/commander.py`** carries out the steps. A turn changes the route, which the driver follows as always. Speed and stop can only hold the driver back, so a spoken order can never press the gas harder or make it run a red light.
+- **`setup/add_voice_route.py`** adds one order to jaywalk, because it can't change a route after the drive has started.
+
+The network can take turns, speeds, stops and waits as it is. Lane changes only work with the coach until the network has seen them in training. Pulling over, parking and reversing are understood but answered with "I can't do that yet".
+
 ## Results
 
 This jaywalk exam has not been run yet. The last CARLA exam, kept on the `carla` branch, finished 7 of 20 Town05 trips on 23 Dec 2026. Scores from this version will land in `logs/jaywalk_exam.csv`.

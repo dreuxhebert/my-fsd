@@ -108,9 +108,13 @@ class Watch:
             card = pygame.transform.smoothscale(panel, CARD).convert_alpha()
             card.blit(self.mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
             self.window.blit(card, (WIDE - CARD[0] - 20, HIGH - CARD[1] - 20))
+        self.on_top()
         pygame.display.flip()
         if fps:
             self.clock.tick(fps)
+
+    def on_top(self):
+        """For voice.drive, which writes what I said over the picture."""
 
     def close(self):
         self.screen.ctx.release()
