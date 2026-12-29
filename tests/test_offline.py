@@ -76,9 +76,12 @@ class Offline(unittest.TestCase):
         self.assertGreater(route_left(straight(60)), 30)
 
     def test_gaps(self):
-        objects = [{"kind": "vehicle", "x": 18.0, "y": 0.2, "length": 4.5, "width": 1.9}]
-        gap = car_gap(straight(), objects)
-        self.assertTrue(8 < gap < 18)
+        # the names jaywalk really uses
+        for kind in ("car", "taxi", "bus", "truck", "van", "emergency", "parked", "person", "cyclist"):
+            objects = [{"kind": kind, "x": 18.0, "y": 0.2, "length": 4.5, "width": 1.9}]
+            self.assertTrue(8 < car_gap(straight(), objects) < 18, kind)
+        beside = [{"kind": "parked", "x": 18.0, "y": 2.9, "length": 4.5, "width": 1.9}]
+        self.assertEqual(car_gap(straight(), beside), 999)
         self.assertEqual(car_gap(straight(), []), 999)
         self.assertEqual(light_gap({"colour": "red", "distance": 12.5}), 12.5)
         self.assertEqual(light_gap({"colour": "green", "distance": 12.5}), 999)

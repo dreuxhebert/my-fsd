@@ -50,8 +50,6 @@ def car_gap(route, objects, nose=2.3):
     path, far = along_route(route)
     best = FAR
     for o in objects:
-        if o.get("kind") not in ("vehicle", "person", "cyclist", "parked"):
-            continue
         x, y = float(o["x"]), float(o["y"])
         if x < 0:
             continue
