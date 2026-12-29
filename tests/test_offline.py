@@ -17,6 +17,8 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("JAYWALK", "/tmp/jaywalk-src")
 
 from car.cameras import CAMERAS, MAIN, NAMES
+from car.settings import DEFAULTS, Settings
+from car.trails import TURNS, Air, Trails, Way
 from driver.expert import AHEAD, lane_points, route_left
 from driver.labels import car_gap, command_of, light_gap, teacher_plan
 from driver.model import CAMERAS as MODEL_CAMERAS, VIEWS, Brain, views
@@ -157,6 +159,67 @@ class Offline(unittest.TestCase):
         lane = lane_points(straight(60), AHEAD)
         path = where_at(lane, [4.0, 8.0, 12.0, 16.0])
         np.testing.assert_allclose(path[:, 0], [4.0, 8.0, 12.0, 16.0], atol=0.3)
+
+
+class Blank:
+    """Stands in for the screen's painter."""
+    def __init__(self):
+        self.parts = []
+
+    def ribbon(self, points, *rest):
+        self.parts.append(np.zeros((6, 9)))
+
+    shadow = ribbon
+
+
+class Screen(unittest.TestCase):
+    def test_finds_turns(self):
+        self.assertIsNone(Way(straight(60)).turn())
+        start, end, angle = Way(left_turn()).turn()
+        self.assertTrue(3 < start < 11 < end < 20)
+        self.assertLess(angle, -1.2)
+        self.assertGreater(Way(right_turn()).turn()[2], 1.2)
+
+    def test_trails_draw(self):
+        for kind in ("line", "lights", "arches"):
+            flat, air = Blank(), Air(np.array([0, 5.3, 10.8]), (0.6, 0.3, 1.0))
+            trails = Trails(1)
+            trails.tick(0.0, 8.0)
+            trails.trail(kind, flat, air, straight(60), 8.0, 1e9)
+            self.assertTrue(flat.parts, kind)
+            self.assertTrue(np.isfinite(air.corners()).all())
+        # nothing to show: no route, or already stopped at a red light
+        for points, stop in (([], 1e9), (straight(1), 1e9), (straight(60), 1.0)):
+            flat, air = Blank(), Air(np.array([0, 5.3, 10.8]), (0.6, 0.3, 1.0))
+            for kind in ("line", "lights", "arches"):
+                Trails(1).trail(kind, flat, air, points, 0.0, stop)
+            self.assertFalse(flat.parts)
+
+    def test_turns_change(self):
+        """Every turn gets an effect, never the same twice in a row, and it goes away after the turn."""
+        trails, seen, time = Trails(3), [], 0.0
+        for n in range(12):
+            for route in (left_turn(), right_turn(), left_turn()):
+                time += 0.4
+                trails.tick(time, 8.0)
+                air = Air(np.array([0, 5.3, 10.8]), (0.6, 0.3, 1.0))
+                trails.turn(Blank(), air, route)
+                self.assertTrue(np.isfinite(air.corners()).all())
+            seen.append(trails.effect)
+            trails.turn(Blank(), air, straight(60))
+            self.assertIsNone(trails.effect)
+        self.assertEqual(set(seen), set(TURNS))
+        self.assertTrue(all(a != b for a, b in zip(seen, seen[1:])))
+        trails.turn(Blank(), air, [])
+
+    def test_settings_are_remembered(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "s.json"
+            Settings(file).change(trail="arches", hue=0.3)
+            self.assertEqual((Settings(file).trail, Settings(file).hue), ("arches", 0.3))
+            for broken in ("{", "[]", '{"trail": "x", "hue": null, "paint": 3}', '{"paint": []}'):
+                file.write_text(broken)
+                self.assertEqual(Settings(file).values["trail"], DEFAULTS["trail"])
 
 
 if __name__ == "__main__":

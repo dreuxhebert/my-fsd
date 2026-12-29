@@ -268,6 +268,14 @@ def screen_corners():
     return np.float32(out)
 
 
+def looking_at_screen():
+    """Where the touchscreen's corners land after leaning over to it: straight on, and big."""
+    high = HIGH * 0.86
+    wide = high * SCREEN_SIZE[0] / SCREEN_SIZE[1]
+    x, y = (WIDE - wide) / 2, (HIGH - high) / 2
+    return np.float32([[x, y], [x + wide, y], [x + wide, y + high], [x, y + high]])
+
+
 def lay_over(frame, layer, light):
     """Blend an RGBA layer (color already multiplied by opacity) onto an RGB picture, in place."""
     see_through = cv2.merge([255 - layer[:, :, 3]] * 3)
@@ -279,25 +287,51 @@ class Cabin:
     def __init__(self):
         self.still, self.top, self.poses = build()
         self.light = None
+        self.spots, self.leaned = screen_corners(), looking_at_screen()
+        self.to_screen = None                    # from the window to the touchscreen, for the mouse
 
-    def draw(self, frame, panel, steer):
+    def draw(self, frame, panel, steer, lean=0.0):
         """frame: RGB picture from the eyes camera, drawn on in place. panel: pygame surface for the touchscreen.
-        steer: -1 (left) to 1 (right)."""
+        steer: -1 (left) to 1 (right). lean: 0 looks at the road, 1 looks at the touchscreen."""
         bright = min(1.0, max(0.22, cv2.resize(frame, (32, 18), interpolation=cv2.INTER_AREA).mean() / 105))
         self.light = bright if self.light is None else self.light + (bright - self.light) * 0.05     # darker at night
         lay_over(frame, self.still, self.light)
 
         picture = np.ascontiguousarray(pygame.surfarray.array3d(panel).swapaxes(0, 1))
         high, wide = picture.shape[:2]
-        spots = screen_corners()
-        x0, y0 = np.floor(spots.min(0)).astype(int)
-        x1, y1 = np.ceil(spots.max(0)).astype(int)
+        spots = self.spots + (self.leaned - self.spots) * np.float32(lean)
+        if lean > 0:
+            # turning your head moves the whole cabin the way the touchscreen moves
+            move = cv2.getPerspectiveTransform(self.spots, spots)
+            frame[:] = cv2.warpPerspective(frame, move, (WIDE, HIGH), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        self.to_screen = cv2.getPerspectiveTransform(spots, np.float32([[0, 0], [wide, 0], [wide, high], [0, high]]))
+
+        # shrink it properly first when it is drawn small, or thin lines flicker
+        small = min(1.0, 1.15 * float(np.linalg.norm(spots[1] - spots[0])) / wide)
+        if small < 0.95:
+            picture = cv2.resize(picture, None, fx=small, fy=small, interpolation=cv2.INTER_AREA)
+            high, wide = picture.shape[:2]
+        x0, y0 = np.maximum(np.floor(spots.min(0)).astype(int), 0)
+        x1, y1 = np.minimum(np.ceil(spots.max(0)).astype(int), [WIDE, HIGH])
         shape = cv2.getPerspectiveTransform(np.float32([[0, 0], [wide, 0], [wide, high], [0, high]]), np.float32(spots - [x0, y0]))
         size = (int(x1 - x0), int(y1 - y0))
-        moved = cv2.warpPerspective(cv2.GaussianBlur(picture, (3, 3), 0), shape, size)
+        moved = cv2.warpPerspective(picture, shape, size, flags=cv2.INTER_LINEAR)
         mask = cv2.warpPerspective(np.full((high, wide), 255, np.uint8), shape, size)
         lay_over(frame[y0:y1, x0:x1], np.dstack([moved, mask]), 1.0)
 
         pose = self.poses[int(np.abs(POSES - steer).argmin())]
-        lay_over(frame[self.top:], pose, self.light)
+        if lean > 0:
+            whole = np.zeros((HIGH, WIDE, 4), np.uint8)
+            whole[self.top:] = pose
+            move = np.array([[1, 0, -300 * lean], [0, 1, 150 * lean], [0, 0, 1]]) @ move     # and keeps the arm off the settings
+            lay_over(frame, cv2.warpPerspective(whole, move, (WIDE, HIGH), flags=cv2.INTER_LINEAR), self.light)
+        else:
+            lay_over(frame[self.top:], pose, self.light)
         return frame
+
+    def on_screen(self, spot):
+        """A place in the window (the mouse) as a place on the touchscreen."""
+        if self.to_screen is None:
+            return -1, -1
+        x, y, w = self.to_screen @ [spot[0], spot[1], 1.0]
+        return x / w, y / w

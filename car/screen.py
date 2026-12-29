@@ -1,33 +1,66 @@
 """The car's screen: the road, traffic, people and the planned path in 3D, drawn on the graphics card.
 
 Screen(size).draw(...) gives an RGB picture. Used by car.watch and exam.test --watch.
-The car models come from the jaywalk folder (credits: jaywalk/shared/cars/CREDITS.md).
-Everything on it comes from the simulator, not from what the network sees. The blue path is the
-network's own plan when it drives, and the route when the coach drives.
+Our car is car/model_y.npz (credits: car/CREDITS.md), the others come from the jaywalk folder.
+Everything on it comes from the simulator, not from what the network sees. The trail is the
+network's own plan when it drives, and the route when the coach drives. Turns come from the route.
 Needs: pip install moderngl
 """
 import gzip
 import json
 import math
 import struct
+from pathlib import Path
 from types import SimpleNamespace
 import cv2
 import moderngl
 import numpy as np
 import pygame
+from car.settings import PAINTS, Menu, Settings
+from car.trails import Air, Trails, gl
 from paths import jaywalk_root
 
 BACK = np.array([0.075, 0.080, 0.092])         # far away everything fades into this
 GROUND = np.array([0.150, 0.158, 0.176])
-BLUE = (0.16, 0.46, 1.0)
 WHITE = (0.86, 0.88, 0.92)
 YELLOW = (0.93, 0.70, 0.20)
 LAMPS = {"red": (1.0, 0.16, 0.13), "yellow": (1.0, 0.72, 0.15), "green": (0.20, 0.92, 0.42)}
 REACH = 78                                     # m, how far ahead is drawn
-EGO = "electric"
+OURS = Path(__file__).with_name("model_y.npz")
 NAMED = {"taxi": "cab", "bus": "bus", "truck": "truck", "emergency": "ambulance"}
-USUAL = ["sedan", "coupe", "electric", "hybrid", "hatch", "classic", "wagon", "cuv", "suv", "minivan", "pickup", "van"]
+USUAL = ["sedan", "coupe", "hybrid", "hatch", "classic", "wagon", "cuv", "suv", "minivan", "pickup", "van"]
 
+STUDIO = """
+// reflections of a photo studio: bright panels above, a glow at the horizon, a dark floor
+vec3 studio(vec3 d, float rough) {
+  float s = mix(.03, .35, rough);
+  vec3 c = mix(vec3(.035, .04, .05), vec3(.26, .30, .38), smoothstep(-.15 - s, .55 + s, d.y));
+  c += vec3(1.25, 1.30, 1.40) * smoothstep(.52 - s, .52 + s, d.y) * (1 - smoothstep(.34 - s, .34 + s, abs(d.x))) * (1 - rough * .6);
+  c += vec3(.75, .85, 1.05) * (1 - smoothstep(.02, .10 + s, abs(abs(d.x) - .80))) * smoothstep(.05 - s, .18 + s, d.y) * (1 - smoothstep(.45, .62 + s, d.y)) * (1 - rough * .6);
+  return c + vec3(.30, .36, .48) * exp(-pow((d.y - .04) * 9, 2)) * (1 - rough * .5);
+}
+"""
+OURS_IN = """#version 330
+uniform mat4 look; in vec3 at; in vec3 up; in vec3 tint; in vec4 finish;
+out vec3 spot; out vec3 normal; out vec3 base; flat out vec4 k;
+void main() { spot = at; normal = up; base = tint; k = finish; gl_Position = look * vec4(at, 1); }"""
+OURS_OUT = "#version 330\n" + STUDIO + """
+uniform vec3 eye; uniform vec3 paint; uniform float brake;
+in vec3 spot; in vec3 normal; in vec3 base; flat in vec4 k; out vec4 colour;
+// k: 1 paint, 2 tail light, 3 headlight; then how rough, how metallic, how much clear coat
+void main() {
+  vec3 n = normalize(normal), v = normalize(eye - spot); if (dot(n, v) < 0) n = -n;
+  int kind = int(k.x + .5); vec3 c = kind == 1 ? paint : base; float nv = max(dot(n, v), 0);
+  vec3 r = reflect(-v, n), key = normalize(vec3(-.45, .85, .35));
+  float shade = smoothstep(-.02, .45, spot.y) * .5 + .5, sun = max(dot(n, key), 0);
+  vec3 plain = c * (1 - k.z) * (vec3(.34, .37, .43) * (.5 + .5 * n.y) + vec3(.10) + vec3(.85, .83, .80) * sun);
+  vec3 metal = c * k.z * (studio(r, max(k.y, .35)) * 1.9 + vec3(.5) * pow(nv, 1.5) + vec3(.45) * sun);
+  c = (plain + metal) * shade + studio(r, k.y * .25) * (.045 + .955 * pow(1 - nv, 5)) * k.w * 1.3 * mix(.5, 1., shade);
+  c += pow(max(dot(n, normalize(key + v)), 0), 260) * k.w * 1.2;
+  if (kind == 2) c = mix(vec3(.55, .02, .02), vec3(1., .10, .07), brake) + c * .12;
+  if (kind == 3) c = vec3(.93, .96, 1.);
+  colour = vec4(c / (1 + .18 * c), 1);
+}"""
 MESH_IN = """#version 330
 uniform mat4 look; uniform mat4 model; uniform vec3 size;
 in vec3 at; in vec4 up; in vec2 uv; in vec4 finish;
@@ -48,7 +81,7 @@ vec3 lit(vec3 colour, vec3 n, vec3 spot, float gloss) {
 }
 vec3 far(vec3 colour, vec3 spot) { return mix(colour, back, smoothstep(reach * .45, reach, length(spot.xz - vec2(0)))); }
 """
-MESH_OUT = "#version 330\n" + LIGHTING + """
+MESH_OUT = "#version 330\n" + STUDIO + LIGHTING + """
 uniform sampler2D sheet; uniform vec3 paint; uniform float brake;
 in vec3 spot; in vec3 normal; in vec2 place; flat in float kind; in float shade; out vec4 colour;
 void main() {
@@ -57,7 +90,9 @@ void main() {
   vec3 plain = vec3(dot(t.rgb, vec3(.3, .6, .1))) * .75;
   vec3 c = mix(plain, paint * (.55 + .6 * t.g), painted); float gloss = mix(.25, .8, painted);
   if (k == 1) { c = vec3(.035, .040, .050); gloss = .9; }
-  c = lit(c * (.55 + .45 * shade), normalize(normal), spot, gloss);
+  vec3 n = normalize(normal), v = normalize(eye - spot); if (dot(n, v) < 0) n = -n;
+  c = lit(c * (.55 + .45 * shade), n, spot, gloss * .5);
+  c += studio(reflect(-v, n), .12) * (.05 + .95 * pow(1 - max(dot(n, v), 0), 5)) * gloss * shade;
   if (k == 2) c = vec3(.80, .86, .95);
   if (k == 3) c = mix(vec3(.42, .05, .05), vec3(1, .13, .10), brake);
   colour = vec4(far(c, spot), 1);
@@ -88,11 +123,6 @@ void main() {
 GROUND_OUT = """#version 330
 uniform vec3 back; uniform vec3 ground; uniform float reach; in vec4 paint; in vec2 side; in vec3 spot; out vec4 colour;
 void main() { colour = vec4(mix(ground, back, smoothstep(4., reach * .8, length(spot.xz - vec2(0, -8)))), 1); }"""
-
-
-def gl(x, y, z=0.0):
-    """The car's frame (ahead, right, up) to the picture's (right, up, back)."""
-    return np.stack(np.broadcast_arrays(np.asarray(y, float), np.asarray(z, float), -np.asarray(x, float)), -1)
 
 
 def view_matrix(eye, target, fov, aspect, near=0.3, far=250.0):
@@ -168,6 +198,18 @@ class Cars:
         return self.ready[name, fine]
 
 
+class Ours:
+    """Our own car, with real paint."""
+
+    def __init__(self, ctx):
+        with np.load(OURS) as f:
+            corners = np.hstack([f["at"] / 8000, f["up"] / 127, f["tint"] / 255, f["look"] / [1, 255, 255, 255]])
+            index, self.size = np.cumsum(f["steps"]), tuple(map(float, f["size"]))
+        self.program = ctx.program(vertex_shader=OURS_IN, fragment_shader=OURS_OUT)
+        self.array = ctx.vertex_array(self.program, [(ctx.buffer(corners.astype("f4").tobytes()), "3f 3f 3f 4f", "at", "up", "tint", "finish")],
+                                      ctx.buffer(index.astype("u4").tobytes()))
+
+
 class Flat:
     """Everything painted on the ground, collected as triangles."""
 
@@ -222,14 +264,14 @@ def resample(points, step=1.0):
 
 
 class Screen:
-    def __init__(self, size, sharp=8):
-        self.size = size
+    def __init__(self, size, sharp=8, settings=None):
+        self.size, self.settings = size, settings or Settings()
         ctx = self.ctx = self._context()
         self.mesh = ctx.program(vertex_shader=MESH_IN, fragment_shader=MESH_OUT)
         self.limb = ctx.program(vertex_shader=LIMB_IN, fragment_shader=LIMB_OUT)
         self.flat = ctx.program(vertex_shader=FLAT_IN, fragment_shader=FLAT_OUT)
         self.floor = ctx.program(vertex_shader=FLAT_IN, fragment_shader=GROUND_OUT)
-        self.cars = Cars(ctx, self.mesh)
+        self.cars, self.ours = Cars(ctx, self.mesh), Ours(ctx)
         points, index = ball()
         self.ball, self.ball_index = ctx.buffer(points.tobytes()), ctx.buffer(index.tobytes())
         far = 260
@@ -241,7 +283,10 @@ class Screen:
         unit = size[1] / 460
         make = lambda s, bold=False: pygame.font.SysFont("segoeui,dejavusans", max(9, round(s * unit)), bold=bold)
         self.unit, self.big, self.small, self.words = unit, make(74), make(20), make(23, True)
-        self.along, self.steps, self.turned = {}, {}, 0.0
+        self.road, self.along, self.steps, self.turned = None, {}, {}, 0.0
+        self.trails, self.menu = Trails(), Menu(self.settings, unit)
+        y, x = np.mgrid[0:size[1], 0:size[0]] / unit
+        self.dim = (1 - 0.5 * np.clip(1 - np.hypot(x / 260, y / 190), 0, 1) - 0.35 * np.clip(1 - np.hypot((size[0] / unit - x) / 230, y / 110), 0, 1))[..., None]
 
     @staticmethod
     def _context():
@@ -252,6 +297,8 @@ class Screen:
 
     # ---------- the road ----------
     def lines(self, flat, road, pose):
+        if road is not self.road:                        # a new drive, maybe in another city
+            self.road, self.along = road, {}
         s, c = math.sin(pose["yaw"]), math.cos(pose["yaw"])
         turn, here, drawn = np.array([[s, c], [-c, s]]), np.array([pose["x"], pose["z"]]), set()
         for lane, points in zip(road.lanes, road.points):
@@ -284,21 +331,6 @@ class Screen:
             flat.ribbon(p, 0.22, (0.40, 0.42, 0.47), 0.005, 0.9)
         else:
             flat.ribbon(p, 0.12, WHITE, 0.005, 0.6)
-
-    def path(self, flat, points, speed, stop):
-        """The way it will drive: longer when faster, and it ends where the car has to stop."""
-        points = np.asarray(points, float).reshape(-1, 2)
-        ahead = np.flatnonzero(points[:, 0] > 2.0)
-        if not len(ahead):
-            return
-        p, t = resample(np.vstack([[2.0, 0.0], points[ahead[0]:]]), 0.5)
-        reach = min(max(9.0, speed * 3.6), stop, t[-1] if len(t) else 0)
-        p, t = p[t <= reach], t[t <= reach]
-        if len(p) < 3:
-            return
-        fade = np.clip((reach - t) / max(4.0, reach * 0.45), 0, 1) * np.clip(t / 1.5, 0, 1)
-        flat.ribbon(p, 2.5, BLUE, 0.010, 0.20 * fade)
-        flat.ribbon(p, 1.55, BLUE, 0.014, 0.95 * fade)
 
     # ---------- people ----------
     def person(self, limbs, o, phase, tint):
@@ -348,9 +380,12 @@ class Screen:
         add((0.24, 0, 1.66), (0.25, 0, 1.70), 0.105, (0.80, 0.83, 0.88))
 
     # ---------- one picture ----------
-    def draw(self, state, path=None, driver="FSD", turn="", braking=False, lead=None, notes=()):
-        """path: the network's own plan (n x 2), or None to show the route. lead: number of the car in front in state.objects."""
+    def draw(self, state, path=None, driver="FSD", turn="", braking=False, lead=None, notes=(), menu=0.0):
+        """path: the network's own plan (n x 2), or None to show the route. lead: number of the car in front in state.objects.
+        menu: 0 to 1, how far the settings are open."""
         ctx, flat, limbs, models = self.ctx, Flat(), [], []
+        eye = gl(-10.8, -self.turned * 0.25, 5.3)
+        air = Air(eye, self.settings.color)
         colour = state.light["colour"] if state.light else None
         stop = state.light["distance"] if colour in ("red", "yellow") and state.light["distance"] > 0 else 1e9
         if lead is not None:
@@ -358,8 +393,10 @@ class Screen:
             stop = min(stop, max(0.0, o["x"] - o["length"] / 2 - 1.5))
         self.lines(flat, state.road, state.pose)
         way = np.asarray(state.route if path is None else path, float).reshape(-1, 2)
-        self.path(flat, way, state.speed, stop)
-        flat.shadow(0, 0, 0, 6.0, 3.0, 0.75)
+        self.trails.tick(state.time, state.speed)
+        self.trails.trail(self.settings.trail, flat, air, way, state.speed, stop)
+        self.trails.turn(flat, air, state.route)
+        flat.shadow(0, 0, 0, 6.2, 3.1, 0.8)
         if colour:
             self.light(flat, limbs, state, colour)
 
@@ -377,18 +414,17 @@ class Screen:
                 (self.person if o["kind"] == "person" else self.cyclist)(limbs, o, was[0], tint)
                 flat.shadow(x, y, o["yaw"], 1.0 if o["kind"] == "person" else 2.3, 0.9, 0.5)
             else:
-                paint = (0.42, 0.60, 0.95) if n == lead else (0.62, 0.50, 0.24) if o["kind"] == "taxi" else (0.40, 0.42, 0.46)
+                paint = tuple(0.12 + 0.75 * v for v in self.settings.color) if n == lead else (0.62, 0.50, 0.24) if o["kind"] == "taxi" else (0.40, 0.42, 0.46)
                 models.append((self.cars.pick(o), o, paint, 0.0))
                 flat.shadow(x, y, o["yaw"], o["length"] * 1.28, o["width"] * 1.6, 0.62)
-        models.append((EGO, dict(zip(("length", "width", "height"), self.cars.size(EGO)), x=0, y=0, yaw=0), (0.74, 0.76, 0.80), float(braking)))
-
         wide, high = self.size
         # leans a little into turns, like looking where it goes
         bend = np.clip(np.interp(18, way[:, 0], way[:, 1]) if len(way) > 2 and way[-1, 0] > 18 and (np.diff(way[:, 0]) > 0).all() else 0, -6, 6)
         self.turned += (bend - self.turned) * 0.08
-        eye = gl(-10.8, -self.turned * 0.25, 5.3)
-        look = view_matrix(eye, gl(9.0, self.turned * 0.35, 0.0), 40, wide / high).T.astype("f4").tobytes()
-        for program in (self.mesh, self.limb, self.flat, self.floor):
+        aside = np.eye(4)
+        aside[0, 3] = 0.46 * menu                        # the road moves over to make room for the settings
+        look = (aside @ view_matrix(eye, gl(9.0, self.turned * 0.35, 0.0), 40, wide / high)).T.astype("f4").tobytes()
+        for program in (self.mesh, self.limb, self.flat, self.floor, self.ours.program):
             for name, value in (("look", look), ("eye", eye.astype("f4").tobytes()), ("back", BACK.astype("f4").tobytes()), ("reach", struct.pack("f", REACH)),
                                 ("ground", GROUND.astype("f4").tobytes())):
                 if name in program:
@@ -397,17 +433,7 @@ class Screen:
         ctx.clear(*BACK)
         ctx.enable(moderngl.DEPTH_TEST)
         self.ground.render()
-        ctx.enable(moderngl.BLEND)
-        ctx.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA
-        ctx.depth_mask = False
-        corners = flat.corners()
-        if len(corners):
-            made = ctx.buffer(corners.tobytes())
-            array = ctx.vertex_array(self.flat, [(made, "3f 4f 2f", "at", "tint", "edge")])
-            array.render()
-            array.release(), made.release()
-        ctx.depth_mask = True
-        ctx.disable(moderngl.BLEND)
+        self.see_through(flat.corners())
         for name, o, paint, brake in models:
             c, s = math.cos(o["yaw"]), math.sin(o["yaw"])
             spot = gl(o["x"], o["y"])
@@ -423,11 +449,42 @@ class Screen:
             array = ctx.vertex_array(self.limb, [(self.ball, "3f", "at"), (made, "3f 3f 1f 3f/i", "a", "b", "r", "tint")], self.ball_index)
             array.render(instances=len(limbs))
             array.release(), made.release()
+        self.ours.program["paint"], self.ours.program["brake"] = PAINTS[self.settings.paint], float(braking)
+        self.ours.array.render()
+        self.see_through(air.corners())                  # after the cars, so cars in front still cover it
         ctx.copy_framebuffer(self.out, self.canvas)
         picture = np.frombuffer(self.out.read(components=3), np.uint8).reshape(high, wide, 3)[::-1]
-        panel = pygame.image.frombuffer(picture.tobytes(), self.size, "RGB")
-        self.text(panel, state, driver, turn, colour, notes)
+        panel = pygame.image.frombuffer(self.glow(picture).tobytes(), self.size, "RGB")
+        if menu < 1:
+            self.text(panel, state, driver, turn, colour, notes, 1 - menu)
+        if menu > 0:
+            self.menu.draw(panel, menu)
         return panel
+
+    def see_through(self, corners):
+        """Draw see-through triangles that hide nothing behind them."""
+        if not len(corners):
+            return
+        ctx = self.ctx
+        self.canvas.depth_mask = False
+        self.canvas.use()                                # the mask only counts from the next use()
+        ctx.enable(moderngl.BLEND)
+        ctx.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA
+        made = ctx.buffer(corners.tobytes())
+        array = ctx.vertex_array(self.flat, [(made, "3f 4f 2f", "at", "tint", "edge")])
+        array.render()
+        array.release(), made.release()
+        ctx.disable(moderngl.BLEND)
+        self.canvas.depth_mask = True
+        self.canvas.use()
+
+    def glow(self, picture):
+        """Bright things shine a little, and the corners with words in them are darker."""
+        wide, high = self.size
+        small = cv2.resize(picture, (wide // 4, high // 4), interpolation=cv2.INTER_AREA).astype(np.float32)
+        light = cv2.GaussianBlur(np.maximum(small - 90, 0), (0, 0), 6 * self.unit)
+        light = cv2.resize(light, (wide, high), interpolation=cv2.INTER_LINEAR)
+        return np.clip((picture + light * 0.55) * self.dim, 0, 255).astype(np.uint8)
 
     def light(self, flat, limbs, state, colour):
         """The stop line and a small traffic light beside it."""
@@ -450,14 +507,21 @@ class Screen:
             tint = tuple(v * 1.5 for v in LAMPS[name]) if name == colour else tuple(v * 0.20 for v in LAMPS[name])
             limbs.append(np.r_[gl(*lamp, up), gl(*lamp, up), 0.135, tint])
 
-    def text(self, panel, state, driver, turn, colour, notes):
-        u, (wide, high) = self.unit, self.size
+    def text(self, panel, state, driver, turn, colour, notes, shown=1.0):
+        if shown < 1:                                    # fades out as the settings open
+            words = pygame.Surface(self.size, pygame.SRCALPHA)
+            self.text(words, state, driver, turn, colour, notes)
+            words.set_alpha(round(255 * shown))
+            panel.blit(words, (0, 0))
+            return
+        u, wide = self.unit, self.size[0]
+        ours = tuple(round(255 * (0.25 + 0.75 * v)) for v in self.settings.color)
         edge = round(24 * u)
         speed = self.big.render(f"{state.speed * 2.237:.0f}", True, (246, 248, 252))
         panel.blit(speed, (edge, round(4 * u)))
         panel.blit(self.small.render("mph", True, (150, 156, 168)), (edge + speed.get_width() + round(8 * u), round(56 * u)))
         y = round(98 * u)
-        for words, tint in [(driver, (84, 150, 255) if driver == "FSD" else (168, 174, 186)), *((n, (255, 190, 90)) for n in notes)]:
+        for words, tint in [(driver, ours if driver == "FSD" else (168, 174, 186)), *((n, (255, 190, 90)) for n in notes)]:
             panel.blit(self.words.render(words, True, tint), (edge, y))
             y += round(30 * u)
         if turn:

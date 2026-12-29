@@ -22,3 +22,5 @@ logs/jaywalk_corrections.csv
 jaywalk_home.txt
 jaywalk/
 
+# My screen colors and trail
+screen_settings.json
