@@ -5,7 +5,7 @@ python -m car.watch --driver rules        the coach
 python -m car.watch --city sf --start "Valencia Street"
 python -m car.watch --fast                as fast as it goes instead of real time
 
-V: driver's seat or behind the car    M: screen layout    N: next drive    Esc: quit
+V: driver's seat or behind the car    N: next drive    Esc: quit
 When a drive ends, the next one starts by itself.
 """
 import random
@@ -14,7 +14,7 @@ import numpy as np
 import pygame
 from car.cabin import EYES, HIGH, WIDE, Cabin
 from car.cameras import CAMERAS
-from car.screen import SIZES, draw_screen
+from car.screen import Screen
 from car.sim import HZ, make_scene, open_world, random_drive, rules_view
 from driver.labels import car_gap, command_of
 from paths import MODELS, use_jaywalk
@@ -22,8 +22,15 @@ from paths import MODELS, use_jaywalk
 BEHIND = {"name": "behind", "forward": -6.3, "right": 0.0, "up": 2.35, "yaw": 0, "pitch": -9, "fov": 70,
           "size": [WIDE, HIGH], "lens": "pinhole"}
 VIEWS = [EYES, BEHIND]
-COMMANDS = ["Follow road", "Turn left", "Turn right", "Go straight"]
+COMMANDS = ["", "Turn left", "Turn right", "Go straight"]
 FULL_LOCK = 0.62         # rad, jaywalk's front wheels
+CARD = (494, 299)        # the screen in the corner, seen from behind
+
+
+def rounded(size, radius=18):
+    mask = pygame.Surface(size, pygame.SRCALPHA)
+    pygame.draw.rect(mask, (255, 255, 255, 255), (0, 0, *size), border_radius=radius)
+    return mask
 
 
 class Quit(KeyboardInterrupt):
@@ -37,10 +44,8 @@ class Watch:
         pygame.init()
         self.window = pygame.display.set_mode((WIDE, HIGH))
         pygame.display.set_caption("My FSD")
-        self.font = pygame.font.SysFont("segoeui", 28)
+        self.screen, self.mask = Screen((760, 460)), rounded(CARD)
         self.cabin = Cabin()
-        self.layouts, self.layout = ["split", "car", "map"], 0
-        self.split = SIZES["split"]
         self.first_person = True
         self.next = False
         self.clock = pygame.time.Clock()
@@ -52,15 +57,12 @@ class Watch:
             if event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_v:
                     self.first_person = not self.first_person
-                if event.key == pygame.K_m:
-                    self.layout = (self.layout + 1) % len(self.layouts)
                 if event.key == pygame.K_n:
                     self.next = True
 
     def show(self, state, pilot=None, plan=None, braking=False, fps=None):
         """pilot: the network's Pilot, or None when the coach drives. plan: the network's own path."""
         self.keys()
-        self.split += (SIZES[self.layouts[self.layout]] - self.split) * 0.3
         sees = []
         if pilot is not None and pilot.car is not None:
             sees.append(f"Sees car: {pilot.car * 3.28:.0f} ft")
@@ -70,8 +72,8 @@ class Watch:
         if car_gap(state.route, state.objects) < 40:
             ahead = [(o["x"], n) for n, o in enumerate(state.objects) if o["x"] > 0 and abs(o["y"]) < 1.8]
             lead = min(ahead)[1] if ahead else None
-        panel = draw_screen(self.split, state.lanes, state.objects, state.route, plan, state.speed * 2.237,
-                            pilot is not None, braking, lead, sees, COMMANDS[command_of(state.route)], self.font)
+        panel = self.screen.draw(state, plan, "FSD" if pilot is not None else "Coach", COMMANDS[command_of(state.route)],
+                                 braking, lead, sees)
 
         view = EYES if self.first_person else BEHIND
         picture = np.array(state.images[view["name"]], copy=True)
@@ -79,13 +81,15 @@ class Watch:
             self.cabin.draw(picture, panel, state.steering_angle / FULL_LOCK)
         self.window.blit(pygame.image.frombuffer(picture.tobytes(), (WIDE, HIGH), "RGB"), (0, 0))
         if not self.first_person:
-            small = pygame.transform.smoothscale(panel, (418, 253))
-            self.window.blit(small, (WIDE - 418 - 20, HIGH - 253 - 20))
+            card = pygame.transform.smoothscale(panel, CARD).convert_alpha()
+            card.blit(self.mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+            self.window.blit(card, (WIDE - CARD[0] - 20, HIGH - CARD[1] - 20))
         pygame.display.flip()
         if fps:
             self.clock.tick(fps)
 
     def close(self):
+        self.screen.ctx.release()
         pygame.quit()
 
 

@@ -19,7 +19,7 @@ Think of it as a small, inspectable version of a camera-in, path-out driving sta
 3. **The camera network learns from those recordings.** This is the actual driver. Seven cameras plus a zoomed crop of the main camera make eight views. Those views, the car's speed, and a route command (follow the road, turn left, turn right, go straight) go into a ResNet-18 network. It predicts path points 0.5, 1, 1.5, and 2 seconds ahead. Steering and throttle come from that path. At drive time the network sees only cameras, speed and the route.
 4. **An exam grades it.** Twenty fixed jaywalk drives, mixed NYC and SF scenes, including night, hills, turns, a cut-in and a person crossing.
 
-The Tesla-style FSD screen is still here. `car.watch` opens a window with the seven cameras and the lane/car view, fed by jaywalk's lane and object data.
+The Tesla-style FSD screen is still here. `car.watch` shows the drive from the driver's seat or from behind the car, with a 3D view of the road, fed by jaywalk's lane and object data.
 
 ## Architecture
 
@@ -87,7 +87,7 @@ Tesla also has a narrow 35° windshield camera. I left it out: main and wide alr
 - The jaywalk exam has not been scored on my PC yet.
 - Jaywalk needs a graphics card and a patched Windows Chrome; this repo does not ship the cities.
 - Stop signs, lane changes, reverse and parking are still ahead.
-- The FSD screen is a separate window, not warped onto a cockpit dashboard. The CARLA cockpit lived on the `carla` branch.
+- The lanes, cars and people on the FSD screen come from the simulator. The blue path is the network's own plan.
 
 ## Roadmap
 
@@ -136,7 +136,7 @@ python -m exam.test
 python -m exam.test --watch
 ```
 
-Watch keys: `M` cycles the FSD screen layout, Esc quits.
+Watch keys: `V` switches between the driver's seat and behind the car, `N` starts the next drive, Esc quits.
 
 The CARLA version, including the cockpit and the PPO coach, is on the `carla` branch.
 
