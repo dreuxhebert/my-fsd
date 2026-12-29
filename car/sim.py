@@ -60,7 +60,7 @@ def random_drive(picker, city_name=None):
         metres=picker.choice([[300, 400, 500], [400, 500, 600], [600, 700, 800]][len(turns)]), turns=turns,
         seed=picker.randrange(1, 10_000),
         cars=picker.choice([12, 20, 30, 45, 70]),
-        people=picker.choice([5, 8, 12, 20]),
+        people=picker.choice([0, 0, 0, 8]),   # even 3 people cross in front about every 30 s, so most drives have none
         careless=0.03,
         hour=picker.choice([None, None, 8.5, 15.5, 21.0]),
         speed=picker.choice([0, 0, 4, 6]),
