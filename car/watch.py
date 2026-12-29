@@ -1,71 +1,95 @@
-"""Watch the camera network drive, with the Tesla-style cameras and the FSD screen.
+"""Watch it drive, from the driver's seat or from behind the car.
 
-python -m car.watch
+python -m car.watch                       your network, or the coach (jaywalk's Rules) until there is one
+python -m car.watch --driver rules        the coach
 python -m car.watch --city sf --start "Valencia Street"
-Esc or closing the window quits. M cycles the FSD screen layout.
+python -m car.watch --fast                as fast as it goes instead of real time
+
+V: driver's seat or behind the car    N: next drive    Esc: quit
+When a drive ends, the next one starts by itself.
 """
+import random
 import sys
 import numpy as np
 import pygame
-from car.cameras import NAMES
-from car.screen import SIZES, draw_screen
-from car.sim import make_scene, open_world, pictures_of, random_drive
-from driver.agent import Driver
+from car.cabin import EYES, HIGH, WIDE, Cabin
+from car.cameras import CAMERAS
+from car.screen import Screen
+from car.sim import HZ, make_scene, open_world, random_drive, rules_view
 from driver.labels import car_gap, command_of
-from paths import MODELS
+from paths import MODELS, use_jaywalk
 
-WIDTH, HEIGHT = 1280, 900
-NAMES_CMD = ["Follow road", "Turn left", "Turn right", "Go straight"]
-# two rows of camera tiles, then the FSD screen
-TILES = [
-    ("repeater_left", 0, 0, 320, 180),
-    ("pillar_left", 320, 0, 320, 180),
-    ("main", 640, 0, 320, 180),
-    ("wide", 960, 0, 320, 180),
-    ("repeater_right", 0, 180, 320, 180),
-    ("pillar_right", 320, 180, 320, 180),
-    ("rear", 640, 180, 640, 180),
-]
+BEHIND = {"name": "behind", "forward": -6.3, "right": 0.0, "up": 2.35, "yaw": 0, "pitch": -9, "fov": 70,
+          "size": [WIDE, HIGH], "lens": "pinhole"}
+VIEWS = [EYES, BEHIND]
+COMMANDS = ["", "Turn left", "Turn right", "Go straight"]
+FULL_LOCK = 0.62         # rad, jaywalk's front wheels
+CARD = (494, 299)        # the screen in the corner, seen from behind
+
+
+def rounded(size, radius=18):
+    mask = pygame.Surface(size, pygame.SRCALPHA)
+    pygame.draw.rect(mask, (255, 255, 255, 255), (0, 0, *size), border_radius=radius)
+    return mask
+
+
+class Quit(KeyboardInterrupt):
+    """Esc or the window was closed. The exam stops on it too."""
 
 
 class Watch:
+    """The window. show() draws one moment; `next` is set when N was pressed."""
+
     def __init__(self):
         pygame.init()
-        self.window = pygame.display.set_mode((WIDTH, HEIGHT))
+        self.window = pygame.display.set_mode((WIDE, HIGH))
         pygame.display.set_caption("My FSD")
-        self.font = pygame.font.SysFont("segoeui", 28)
-        self.small = pygame.font.SysFont("segoeui", 20)
-        self.layout = 0
-        self.layouts = ["split", "car", "map"]
+        self.screen, self.mask = Screen((760, 460)), rounded(CARD)
+        self.cabin = Cabin()
+        self.first_person = True
+        self.next = False
+        self.clock = pygame.time.Clock()
 
-    def show(self, state, pictures, command, pilot, plan=None):
+    def keys(self):
         for event in pygame.event.get():
-            if event.type == pygame.QUIT or (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE):
-                raise KeyboardInterrupt
-            if event.type == pygame.KEYDOWN and event.key == pygame.K_m:
-                self.layout = (self.layout + 1) % 3
-        self.window.fill((12, 12, 14))
-        for name, x, y, w, h in TILES:
-            pic = pictures[name]
-            surf = pygame.surfarray.make_surface(np.swapaxes(pic, 0, 1))
-            self.window.blit(pygame.transform.smoothscale(surf, (w, h)), (x, y))
-            self.window.blit(self.small.render(name, True, (230, 230, 230)), (x + 8, y + 6))
+            if event.type == pygame.QUIT or event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                raise Quit
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_v:
+                    self.first_person = not self.first_person
+                if event.key == pygame.K_n:
+                    self.next = True
+
+    def show(self, state, pilot=None, plan=None, braking=False, fps=None):
+        """pilot: the network's Pilot, or None when the coach drives. plan: the network's own path."""
+        self.keys()
         sees = []
         if pilot is not None and pilot.car is not None:
             sees.append(f"Sees car: {pilot.car * 3.28:.0f} ft")
         if pilot is not None and pilot.red is not None:
             sees.append(f"Sees red light: {pilot.red * 3.28:.0f} ft")
         lead = None
-        gap = car_gap(state.route, state.objects)
-        if gap < 40:
-            lead = 0
-        panel = draw_screen(SIZES[self.layouts[self.layout]], state.lanes, state.objects, state.route, plan,
-                            state.speed * 2.237, True, False, lead, sees, NAMES_CMD[command], self.font)
-        scaled = pygame.transform.smoothscale(panel, (760, 460))
-        self.window.blit(scaled, (260, 400))
+        if car_gap(state.route, state.objects) < 40:
+            ahead = [(o["x"], n) for n, o in enumerate(state.objects) if o["x"] > 0 and abs(o["y"]) < 1.8]
+            lead = min(ahead)[1] if ahead else None
+        panel = self.screen.draw(state, plan, "FSD" if pilot is not None else "Coach", COMMANDS[command_of(state.route)],
+                                 braking, lead, sees)
+
+        view = EYES if self.first_person else BEHIND
+        picture = np.array(state.images[view["name"]], copy=True)
+        if self.first_person:
+            self.cabin.draw(picture, panel, state.steering_angle / FULL_LOCK)
+        self.window.blit(pygame.image.frombuffer(picture.tobytes(), (WIDE, HIGH), "RGB"), (0, 0))
+        if not self.first_person:
+            card = pygame.transform.smoothscale(panel, CARD).convert_alpha()
+            card.blit(self.mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+            self.window.blit(card, (WIDE - CARD[0] - 20, HIGH - CARD[1] - 20))
         pygame.display.flip()
+        if fps:
+            self.clock.tick(fps)
 
     def close(self):
+        self.screen.ctx.release()
         pygame.quit()
 
 
@@ -73,38 +97,53 @@ def arg(name, default):
     return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
 
 
+def watch_drive(scene, window, network, teacher):
+    """One drive. The network sees its own cameras only; the two views are just for the window."""
+    with open_world(scene, cameras=(CAMERAS if network else []) + VIEWS) as world:
+        about = type("info", (), {"vehicle": world.vehicle, "cameras": {}, "hz": HZ})()
+        (network or teacher).reset(about)
+        count, control, window.next = 0, None, False
+        while not world.done and not window.next:
+            state = world.state
+            if network is None:
+                control = teacher.act(rules_view(state))
+            elif count % round(HZ / network.hz) == 0:
+                control = network.act(state)
+            window.show(state, network and network.pilot, network and network.plan, control.brake > 0.05,
+                        None if "--fast" in sys.argv else HZ)
+            world.tick(control)
+            count += 1
+        return world.score
+
+
 def main():
-    if not MODELS.joinpath("brain.pt").exists():
-        raise SystemExit("no models/jaywalk/brain.pt yet. Train with python -m driver.train --fresh")
-    driver = Driver()
-    driver.setup()
-    city = arg("--city", None)
-    start = arg("--start", None)
-    if start:
-        scene = make_scene(name="watch", city=city or "nyc", start=start, metres=300, seed=1)
-    else:
-        import random
-        scene = random_drive(random.Random(1), city)
-    watch = Watch()
+    who = arg("--driver", "network" if (MODELS / "brain.pt").exists() else "rules")
+    use_jaywalk()
+    from jaywalk.agents import Rules
+    network = None
+    if who == "network":
+        from driver.agent import Driver
+        network = Driver()
+        network.setup()
+    print("driving:", "my network" if network else "the coach (jaywalk's Rules)")
+    city, start = arg("--city", None), arg("--start", None)
+    picker, window = random.Random(), Watch()
     try:
-        with open_world(scene) as world:
-            driver.reset(type("info", (), {"vehicle": world.vehicle, "cameras": {}, "hz": driver.hz})())
-            asked, control, plan = 0, None, None
-            while not world.done:
-                state = world.state
-                if asked % 2 == 0:
-                    pictures = pictures_of(state)
-                    seen = type("seen", (), {"images": state.images, "speed": state.speed, "route": state.route})()
-                    control = driver.act(seen)
-                    plan = None
-                    watch.show(state, pictures, command_of(state.route), driver.pilot, plan)
-                asked += 1
-                world.tick(control)
-            print(world.score)
-    except KeyboardInterrupt:
+        while True:
+            scene = (make_scene(name=start, city=city or "nyc", start=start, metres=500, seed=picker.randrange(1, 10_000))
+                     if start else random_drive(picker, city))
+            print(f"{scene.name}  {scene.metres:.0f} m  loading...")
+            try:
+                score = watch_drive(scene, window, network, Rules())
+                print(f"  score {score['score']} ({score['end']})" if score else "  skipped")
+            except RuntimeError as problem:
+                if start:
+                    raise
+                print("  problem with jaywalk:", problem, "- picking another drive")
+    except (Quit, KeyboardInterrupt):
         print("stopped")
     finally:
-        watch.close()
+        window.close()
 
 
 if __name__ == "__main__":

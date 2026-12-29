@@ -122,7 +122,7 @@ def main():
             except RuntimeError as problem:
                 print(problem)
                 continue
-            print(f"\n{scene.city}  {scene.start}  {scene.metres:.0f} m  turns {scene.turns or ['straight on']}")
+            print(f"\n{scene.name}  {scene.metres:.0f} m  turns {scene.turns or ['straight on']}")
             try:
                 score = record_drive(scene, teacher, saver, stop_at, totals)
                 driven = totals["steps"] / HZ

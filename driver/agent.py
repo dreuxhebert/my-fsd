@@ -34,6 +34,7 @@ class Driver(Agent):
             raise SystemExit("no models/jaywalk/brain.pt yet. Record with python -m coach.record, then python -m driver.train --fresh")
 
     def reset(self, info):
+        self.plan = None            # the last predicted path, for the watch window
         if self.pilot:
             self.pilot.steer = 0.0
             self.pilot.sure = {"car": 0.0, "red": 0.0}
@@ -41,6 +42,6 @@ class Driver(Agent):
     def act(self, seen):
         pictures = {name: np.array(seen.images[name], copy=True) for name in NAMES}
         command = command_of(seen.route)
-        steer, target_speed, _ = self.pilot.drive(pictures, seen.speed, command, SMOOTH)
+        steer, target_speed, self.plan = self.pilot.drive(pictures, seen.speed, command, SMOOTH)
         gas, brake = pedals(target_speed, seen.speed)
         return Control(steer=float(steer), gas=float(gas), brake=float(brake))

@@ -69,11 +69,11 @@ class Offline(unittest.TestCase):
         self.assertEqual(command_of(right_turn()), 2)
 
     def test_lane_labels_follow_the_route(self):
-        lane = lane_points(straight(40), AHEAD)
+        lane = lane_points(straight(60), AHEAD)
         self.assertEqual(lane.shape, (8, 2))
         np.testing.assert_allclose(lane[:, 0], AHEAD, atol=0.2)
         np.testing.assert_allclose(lane[:, 1], 0.0, atol=0.05)
-        self.assertGreater(route_left(straight(40)), 30)
+        self.assertGreater(route_left(straight(60)), 30)
 
     def test_gaps(self):
         objects = [{"kind": "vehicle", "x": 18.0, "y": 0.2, "length": 4.5, "width": 1.9}]
@@ -112,7 +112,7 @@ class Offline(unittest.TestCase):
             for name, picture in pictures.items():
                 cv2.imwrite(str(session / f"10_{name}.jpg"), picture[:, :, ::-1])
             csv_path = folder / "data.csv"
-            lane = lane_points(straight(40), AHEAD).ravel()
+            lane = lane_points(straight(60), AHEAD).ravel()
             with open(csv_path, "w", newline="") as f:
                 w = csv.writer(f)
                 w.writerow(["frame", "town", "speed", "command", "car_gap", "light_gap", "x", "y", "yaw", "route_left"]
@@ -151,7 +151,7 @@ class Offline(unittest.TestCase):
                     self.assertTrue((fresh.state_dict()[key] == value).all())
 
     def test_where_at_matches_distance(self):
-        lane = lane_points(straight(40), AHEAD)
+        lane = lane_points(straight(60), AHEAD)
         path = where_at(lane, [4.0, 8.0, 12.0, 16.0])
         np.testing.assert_allclose(path[:, 0], [4.0, 8.0, 12.0, 16.0], atol=0.3)
 

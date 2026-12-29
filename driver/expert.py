@@ -1,7 +1,7 @@
 """Lane labels from a jaywalk route: 8 points ahead, in the car's frame (ahead, right)."""
 import numpy as np
 
-AHEAD = [3, 6, 9, 12, 16, 20, 25, 30]     # m, label points along the lane
+AHEAD = [3, 6, 9, 12, 16, 22, 30, 45]     # m, label points along the lane; 2 s at 50 mph
 
 
 def along_route(route):

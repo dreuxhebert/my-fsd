@@ -10,9 +10,10 @@ import json
 import os
 import sys
 import time
-from car.sim import make_scene, open_world, pictures_of
+from dataclasses import replace
+from car.cameras import CAMERAS
+from car.sim import VEHICLE, make_scene, open_world
 from driver.agent import Driver
-from driver.labels import command_of
 from paths import EXAM, LOGS, MODELS, use_jaywalk
 
 WATCH = "--watch" in sys.argv
@@ -29,7 +30,7 @@ def scene_of(trip):
     from jaywalk.scene import load
     if "scene" in trip:
         scene = load(trip["scene"])
-        return scene.with_seed(trip.get("seed", scene.seed))
+        return replace(scene, seed=trip.get("seed", scene.seed), vehicle=VEHICLE)
     return make_scene(name=f"{trip['city']}_{trip['start'].replace(' ', '_')}", city=trip["city"],
                       start=trip["start"], metres=trip.get("metres", 300), turns=trip.get("turns", []),
                       seed=trip.get("seed", 0))
@@ -42,9 +43,9 @@ def drive_trip(trip, driver, watch=False):
     lane_exits, out_of_lane = 0, False
     window = None
     if watch:
-        from car.watch import Watch
+        from car.watch import VIEWS, Watch
         window = Watch()
-    with open_world(scene, watch=False) as world:
+    with open_world(scene, cameras=CAMERAS + (VIEWS if watch else [])) as world:
         driver.reset(type("info", (), {"vehicle": world.vehicle, "cameras": {}, "hz": driver.hz})())
         asked, control = 0, None
         while not world.done:
@@ -62,7 +63,7 @@ def drive_trip(trip, driver, watch=False):
                 elif side < 0.8:
                     out_of_lane = False
             if window is not None:
-                window.show(state, pictures_of(state), command_of(state.route), driver.pilot)
+                window.show(state, driver.pilot, driver.plan, control.brake > 0.05)
             state = world.tick(control)
         score = world.score
     if window is not None:

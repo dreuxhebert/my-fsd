@@ -88,7 +88,7 @@ def main():
             except RuntimeError as problem:
                 print(problem)
                 continue
-            print(f"\n{scene.city}  {scene.start}  {scene.metres:.0f} m")
+            print(f"\n{scene.name}  {scene.metres:.0f} m")
             try:
                 score = correct_drive(scene, driver, teacher, saver, stop_at, totals)
                 print(f"  {saver.saved} moments saved, last {score['end'] if score else '-'} score {score['score'] if score else '-'}")
