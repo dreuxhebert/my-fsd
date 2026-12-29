@@ -136,7 +136,7 @@ python -m exam.test
 python -m exam.test --watch
 ```
 
-Watch keys: `V` switches between the driver's seat and behind the car, `N` starts the next drive, Esc quits.
+Watch keys: `V` switches between the driver's seat and behind the car, `S` leans over to the car's screen and opens its settings (trail, colors), `N` starts the next drive, Esc quits. The car model's credits are in `car/CREDITS.md`.
 
 The CARLA version, including the cockpit and the PPO coach, is on the `carla` branch.
 

@@ -5,11 +5,13 @@ python -m car.watch --driver rules        the coach
 python -m car.watch --city sf --start "Valencia Street"
 python -m car.watch --fast                as fast as it goes instead of real time
 
-V: driver's seat or behind the car    N: next drive    Esc: quit
+V: driver's seat or behind the car    S: settings on the car's screen    N: next drive    Esc: quit
+In the settings: click and drag with the mouse, or use the arrow keys. S or Esc closes them. The car keeps driving.
 When a drive ends, the next one starts by itself.
 """
 import random
 import sys
+import time
 import numpy as np
 import pygame
 from car.cabin import EYES, HIGH, WIDE, Cabin
@@ -44,25 +46,47 @@ class Watch:
         pygame.init()
         self.window = pygame.display.set_mode((WIDE, HIGH))
         pygame.display.set_caption("My FSD")
-        self.screen, self.mask = Screen((760, 460)), rounded(CARD)
+        self.screen, self.mask = Screen((1140, 690)), rounded(CARD)
         self.cabin = Cabin()
         self.first_person = True
+        self.settings, self.lean, self.drawn = False, 0.0, time.perf_counter()
         self.next = False
         self.clock = pygame.time.Clock()
 
     def keys(self):
         for event in pygame.event.get():
-            if event.type == pygame.QUIT or event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            if event.type == pygame.QUIT:
                 raise Quit
             if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    if not self.settings:
+                        raise Quit
+                    self.settings = False
+                if event.key == pygame.K_s:
+                    self.settings = not self.settings
+                    self.first_person = True
+                if self.settings:
+                    self.screen.menu.key(event.key)
                 if event.key == pygame.K_v:
-                    self.first_person = not self.first_person
+                    self.first_person, self.settings, self.lean = not self.first_person, False, 0.0
                 if event.key == pygame.K_n:
                     self.next = True
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 and self.settings:
+                self.screen.menu.press(self.cabin.on_screen(event.pos))
+            if event.type == pygame.MOUSEMOTION and self.settings:
+                self.screen.menu.drag(self.cabin.on_screen(event.pos))
+            if event.type == pygame.MOUSEBUTTONUP:
+                self.screen.menu.release()
+        # leaning over to the screen and back takes about 0.8 s
+        now = time.perf_counter()
+        step = min(0.1, now - self.drawn) / 0.8
+        self.drawn = now
+        self.lean = min(1.0, self.lean + step) if self.settings else max(0.0, self.lean - step)
 
     def show(self, state, pilot=None, plan=None, braking=False, fps=None):
         """pilot: the network's Pilot, or None when the coach drives. plan: the network's own path."""
         self.keys()
+        lean = self.lean * self.lean * (3 - 2 * self.lean)          # starts and stops softly
         sees = []
         if pilot is not None and pilot.car is not None:
             sees.append(f"Sees car: {pilot.car * 3.28:.0f} ft")
@@ -73,12 +97,12 @@ class Watch:
             ahead = [(o["x"], n) for n, o in enumerate(state.objects) if o["x"] > 0 and abs(o["y"]) < 1.8]
             lead = min(ahead)[1] if ahead else None
         panel = self.screen.draw(state, plan, "FSD" if pilot is not None else "Coach", COMMANDS[command_of(state.route)],
-                                 braking, lead, sees)
+                                 braking, lead, sees, max(0.0, lean * 2 - 1))
 
         view = EYES if self.first_person else BEHIND
         picture = np.array(state.images[view["name"]], copy=True)
         if self.first_person:
-            self.cabin.draw(picture, panel, state.steering_angle / FULL_LOCK)
+            self.cabin.draw(picture, panel, state.steering_angle / FULL_LOCK, lean)
         self.window.blit(pygame.image.frombuffer(picture.tobytes(), (WIDE, HIGH), "RGB"), (0, 0))
         if not self.first_person:
             card = pygame.transform.smoothscale(panel, CARD).convert_alpha()
