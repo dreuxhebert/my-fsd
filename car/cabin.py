@@ -46,7 +46,7 @@ SCREEN_TURN = math.radians(8)                # turned a little toward the driver
 STUFF = {
     "paint": ((0.50, 0.51, 0.54), 0.25, 0.9), "trim": ((0.030, 0.031, 0.034), 0.60, 0.5), "cloth": ((0.34, 0.335, 0.33), 0.95, 0.1),
     "mirror": ((0.10, 0.12, 0.15), 0.12, 2.5), "black": ((0.012, 0.012, 0.014), 0.25, 1.0), "seat": ((0.62, 0.61, 0.59), 0.60, 0.4),
-    "pad": ((0.040, 0.041, 0.045), 0.62, 0.5), "gap": ((0.004, 0.004, 0.005), 0.90, 0.0), "wood": ((0.30, 0.205, 0.135), 0.45, 0.7),
+    "pad": ((0.040, 0.041, 0.045), 0.62, 0.5), "gap": ((0.004, 0.004, 0.005), 0.90, 0.0), "panel": ((0.016, 0.016, 0.018), 0.38, 1.0),
     "leather": ((0.020, 0.020, 0.022), 0.42, 0.9), "metal": ((0.45, 0.46, 0.48), 0.28, 2.2), "strip": ((0.55, 0.55, 0.58), 0.40, 0.5),
     "skin": ((0.50, 0.275, 0.185), 0.48, 0.55), "nail": ((0.62, 0.40, 0.32), 0.25, 0.9), "cuff": ((0.090, 0.095, 0.110), 0.95, 0.1),
     "sleeve": ((0.105, 0.110, 0.126), 0.95, 0.1),
@@ -164,7 +164,9 @@ def across(line, mesh, kind, x0=-0.80, x1=0.80, many=80):
     x = np.linspace(x0, x1, many)
     p = np.zeros((len(line), many, 3))
     p[..., 0] = x
-    p[..., 1] = line[:, None, 1] + DASH
+    # near the windshield the ends sweep up to the pillars
+    ends, far = np.clip((np.abs(x) - 0.53) / 0.13, 0, 1), np.clip((-0.70 - line[:, 0]) / 0.25, 0, 1)
+    p[..., 1] = line[:, None, 1] + DASH + 0.135 * (far * far * (3 - 2 * far))[:, None] * ends * ends * (3 - 2 * ends)
     p[..., 2] = line[:, None, 0] + 0.055 * np.abs(x / 0.75) ** 2.6
     mesh.sheet(p - SEAT, kind, flip=True)
 
@@ -172,15 +174,73 @@ def across(line, mesh, kind, x0=-0.80, x1=0.80, many=80):
 STRIP = (-0.6455, 0.9435)                                # where the light strip runs: back, up
 
 
+def cut(p, n, kind, out):
+    """Slice triangles where `out` (a number at each corner) goes above 0 and keep the rest."""
+    keep = []
+    for i in range(0, len(p), 3):
+        o = out[i:i + 3]
+        if (o <= 0).all():
+            keep += [(p[j], n[j], kind[j]) for j in (i, i + 1, i + 2)]
+        elif (o <= 0).any():
+            shape = []
+            for j in range(3):
+                a, b = i + j, i + (j + 1) % 3
+                if out[a] <= 0:
+                    shape.append((p[a], n[a], kind[a]))
+                if (out[a] <= 0) != (out[b] <= 0):
+                    t = out[a] / (out[a] - out[b])
+                    shape.append((p[a] + t * (p[b] - p[a]), n[a] + t * (n[b] - n[a]), kind[a]))
+            for j in range(1, len(shape) - 1):
+                keep += [shape[0], shape[j], shape[j + 1]]
+    return tuple(np.array(v) for v in zip(*keep))
+
+
+def door_strip(side, many=24):
+    """The light strip along a door, from the end of the dash back along the armrest side. -1 left, 1 right."""
+    with np.load(PARTS) as f:
+        index = np.cumsum(f["steps"])
+        p = (f["at"] / 8000)[index].reshape(-1, 3, 3)
+        p = p[(f["kind"][index].reshape(-1, 3)[:, 0] == KIND["trim"]) & (p[..., 0] * side > 0.55).all(1)]
+    t = np.linspace(0, 1, many)
+    line = np.column_stack([0 * t, STRIP[1] + DASH + 0.165 * t ** 1.15, -0.600 + 0.50 * t])
+    a, ab, ac = p[:, 0], p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]
+    size = ab[:, 1] * ac[:, 2] - ab[:, 2] * ac[:, 1]
+    ok = np.abs(size) > 1e-9
+    a, ab, ac, size = a[ok], ab[ok], ac[ok], size[ok]
+    for q in line:                                       # the door's surface at this height and place
+        d = q - a
+        u = (d[:, 1] * ac[:, 2] - d[:, 2] * ac[:, 1]) / size
+        v = (ab[:, 1] * d[:, 2] - ab[:, 2] * d[:, 1]) / size
+        hit = (u >= -1e-6) & (v >= -1e-6) & (u + v <= 1 + 1e-6)
+        q[0] = side * (np.abs(a[hit, 0] + u[hit] * ab[hit, 0] + v[hit] * ac[hit, 0]).min() if hit.any() else np.nan)
+    good = ~np.isnan(line[:, 0])
+    line[:, 0] = np.interp(t, t[good], line[good, 0]) - side * 0.002
+    return line - SEAT
+
+
+def dash_strip(many=48):
+    x = np.linspace(-0.73, 0.73, many)
+    return np.column_stack([x, np.full(many, STRIP[1] + DASH), STRIP[0] + 0.055 * np.abs(x / 0.75) ** 2.6 + 0.004]) - SEAT
+
+
 def cabin():
     """Everything that never moves."""
     m = Mesh()
     with np.load(PARTS) as f:
         p, n, index = f["at"] / 8000 - SEAT, f["up"] / 127, np.cumsum(f["steps"])
-        m.add(p, n, index, f["kind"].astype(float))      # its numbers are the first six of STUFF
+        p, n, kind = p[index], n[index], f["kind"].astype(float)[index]      # its numbers are the first six of STUFF
+    # the feet of the pillars reach into the windshield, so cut them off
+    at = p + SEAT
+    foot = np.repeat(((np.abs(at[:, 0]) < 0.80) & (at[:, 1] > 1.0)).reshape(-1, 3).all(1), 3)
+    p, n, kind = cut(p, n, kind, np.where(foot, -0.90 - at[:, 2], -1.0))
+    m.add(p, n, np.arange(len(p)), kind)
+    for side in (-1, 1):
+        line = door_strip(side)
+        for a, b in zip(line, line[1:]):
+            m.stick(a, b, 0.0030, 0.0030, KIND["strip"], 8)
     across(smooth_line([(-1.30, 0.960), (-1.05, 1.000), (-0.82, 1.012), (-0.69, 1.010), (-0.625, 1.004), (-0.614, 0.978), (-0.628, 0.954), (-0.66, 0.950), (-0.70, 0.948)], 70), m, KIND["pad"])
     across(np.array([(-0.70, 0.949), (-0.70, 0.93), (-0.70, 0.905)]), m, KIND["gap"])
-    across(smooth_line([(-0.70, 0.934), (-0.655, 0.935), (-0.642, 0.932), (-0.630, 0.905), (-0.618, 0.879), (-0.625, 0.872), (-0.66, 0.868)], 40), m, KIND["wood"])
+    across(smooth_line([(-0.70, 0.934), (-0.655, 0.935), (-0.642, 0.932), (-0.630, 0.905), (-0.618, 0.879), (-0.625, 0.872), (-0.66, 0.868)], 40), m, KIND["panel"])
     across(smooth_line([(-0.68, 0.872), (-0.618, 0.866), (-0.600, 0.845), (-0.602, 0.79), (-0.625, 0.72), (-0.68, 0.64), (-0.78, 0.56)], 50), m, KIND["pad"])
     t = np.linspace(0, 2 * math.pi, 9)
     across(np.column_stack([STRIP[0] + 0.0030 * np.cos(t), STRIP[1] + 0.0030 * np.sin(t)]), m, KIND["strip"], -0.74, 0.74, 120)
@@ -374,7 +434,7 @@ void main() {
 }"""
 LAST_OUT = """#version 330
 uniform sampler2D places; uniform sampler2D facings; uniform sampler2D softs; uniform sampler2D shines;
-uniform vec3 colors[20]; uniform vec2 feels[20]; uniform vec3 strip[48]; uniform int kinds[6];
+uniform vec3 colors[20]; uniform vec2 feels[20]; uniform vec3 strip[96]; uniform int kinds[5];
 layout(location=0) out vec4 picture; layout(location=1) out float glow;
 float hash(vec3 p) { p = fract(p * vec3(443.897, 441.423, 437.195)); p += dot(p, p.yzx + 19.19); return fract((p.x + p.y) * p.z); }
 float noise(vec3 p) { vec3 i = floor(p), f = fract(p); f = f * f * (3 - 2 * f);
@@ -384,12 +444,9 @@ void main() {
   ivec2 q = ivec2(gl_FragCoord.xy); vec4 p = texelFetch(places, q, 0); if (p.w < -.5) { picture = vec4(0); glow = 0; return; }
   int k = int(p.w + .5); vec3 n = texelFetch(facings, q, 0).xyz, v = -normalize(p.xyz), c = colors[k]; vec2 feel = feels[k];
   vec3 soft = texelFetch(softs, q, 0).rgb, shine = texelFetch(shines, q, 0).rgb;
-  if (k == kinds[0]) {                                    // wood: long grain across the car
-    float g = noise(vec3(p.x * 3.5, p.y * 260, p.z * 260)) * .55 + noise(vec3(p.x * 9., p.y * 700, p.z * 700)) * .3 + noise(vec3(p.x * 1.2, p.y * 60, p.z * 60)) * .4;
-    c *= .62 + .62 * g;
-  } else if (k == kinds[1] || k == kinds[2]) c *= .86 + .28 * noise(p.xyz * 900.);         // soft plastic, leather
-  else if (k == kinds[3] || k == kinds[4]) c *= .80 + .40 * noise(p.xyz * 700.);           // cloth
-  else if (k == kinds[5]) {                               // skin: a little uneven, light comes through where it is dark
+  if (k == kinds[0] || k == kinds[1]) c *= .86 + .28 * noise(p.xyz * 900.);         // soft plastic, leather
+  else if (k == kinds[2] || k == kinds[3]) c *= .80 + .40 * noise(p.xyz * 700.);           // cloth
+  else if (k == kinds[4]) {                               // skin: a little uneven, light comes through where it is dark
     c *= mix(vec3(1.10, .92, .88), vec3(.97, 1.03, 1.03), noise(p.xyz * 95.)) * (.95 + .10 * noise(p.xyz * 1500.));
     soft = soft * .88 + vec3(.075, .020, .012) * (soft.g + .25);
   }
@@ -403,7 +460,7 @@ void main() {
     image = mix(vec3(.10, .10, .11), mix(vec3(.20, .18, .17), sky, smoothstep(tall - .05, tall + .05, up)), smoothstep(-.02, .02, up));
   }
   float s = 0;
-  for (int i = 0; i < 48; i++) { vec3 l = strip[i] - p.xyz; float d2 = dot(l, l) + .0006; s += max(dot(n, l) / sqrt(d2), 0.) / d2; }
+  for (int i = 0; i < 96; i++) { vec3 l = strip[i] - p.xyz; float d2 = dot(l, l) + .0006; s += max(dot(n, l) / sqrt(d2), 0.) / d2; }
   float shown = dot(c, vec3(.3, .5, .2)); s *= (shown * .9 + .03 * feel.y) * .0016;
   if (k == STRIP) s = 1.;
   picture = vec4(pow(clamp(image * 1.55 / (1 + .32 * image), 0, 1), vec3(1 / 2.2)), 1); glow = clamp(pow(s, .75), 0, 1);
@@ -441,9 +498,8 @@ class Painter:
         names = list(STUFF)
         self.last["colors"].write(np.array([STUFF[names[min(n, len(names) - 1)]][0] for n in range(20)], "f4").tobytes())
         self.last["feels"].write(np.array([STUFF[names[min(n, len(names) - 1)]][1:] for n in range(20)], "f4").tobytes())
-        self.last["kinds"].write(np.array([KIND[k] for k in ("wood", "pad", "leather", "cuff", "sleeve", "skin")], "i4").tobytes())
-        x = np.linspace(-0.73, 0.73, 48)
-        self.last["strip"].write((np.column_stack([x, np.full(48, STRIP[1] + DASH), STRIP[0] + 0.055 * np.abs(x / 0.75) ** 2.6 + 0.004]) - SEAT).astype("f4").tobytes())
+        self.last["kinds"].write(np.array([KIND[k] for k in ("pad", "leather", "cuff", "sleeve", "skin")], "i4").tobytes())
+        self.last["strip"].write(np.vstack([dash_strip(), door_strip(-1), door_strip(1)]).astype("f4").tobytes())
 
     @staticmethod
     def sky(many):
