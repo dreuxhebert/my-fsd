@@ -22,12 +22,12 @@ from car.screen import Screen, view_matrix
 from paths import MODELS
 
 WIDE, HIGH = 1280, 720
-EYES = {"name": "eyes", "forward": 0.75, "right": -0.36, "up": 1.30, "yaw": 0, "pitch": -7, "fov": 90,
+EYES = {"name": "eyes", "forward": 0.75, "right": -0.36, "up": 1.30, "yaw": 0, "pitch": -2, "fov": 90,
         "size": [WIDE, HIGH], "lens": "pinhole"}
 SEAT = np.array([-0.40, 1.24, 0.18])         # the driver's eyes in the car: right of the middle, up, back
 PARTS = Path(__file__).with_name("cabin_parts.npz")
 
-CENTER = np.array([0.60, 0.0, 0.385])        # steering wheel
+CENTER = np.array([0.60, 0.0, 0.445])        # steering wheel
 RADIUS, THICK = 0.178, 0.0155
 LEAN = math.radians(22)                      # how far the top of the wheel tips away
 RIGHT = np.array([0.0, 1.0, 0.0])
@@ -38,7 +38,7 @@ GRIP = 28                                    # hands sit this many degrees above
 SLIP = 50                                    # past about this many degrees the wheel slides through the hands
 POSES = np.linspace(-1, 1, 61)
 
-SCREEN = np.array([0.70, 0.445, 0.345])      # middle of the touchscreen
+SCREEN = np.array([0.78, 0.480, 0.330])      # middle of the touchscreen
 SCREEN_SIZE = (0.40, 0.242)
 SCREEN_TURN = math.radians(8)                # turned a little toward the driver
 
@@ -156,7 +156,7 @@ def smooth_line(points, many):
     return np.column_stack([np.interp(t, s, p[:, k]) for k in range(p.shape[1])])
 
 
-DASH = -0.07                                             # moves the whole dash up or down
+DASH = -0.17                                             # moves the whole dash up or down
 
 
 def across(line, mesh, kind, x0=-0.80, x1=0.80, many=80):
@@ -165,13 +165,13 @@ def across(line, mesh, kind, x0=-0.80, x1=0.80, many=80):
     p = np.zeros((len(line), many, 3))
     p[..., 0] = x
     # near the windshield the ends sweep up to the pillars
-    ends, far = np.clip((np.abs(x) - 0.53) / 0.13, 0, 1), np.clip((-0.70 - line[:, 0]) / 0.25, 0, 1)
-    p[..., 1] = line[:, None, 1] + DASH + 0.135 * (far * far * (3 - 2 * far))[:, None] * ends * ends * (3 - 2 * ends)
+    ends, far = np.clip((np.abs(x) - 0.575) / 0.10, 0, 1), np.clip((-0.78 - line[:, 0]) / 0.20, 0, 1)
+    p[..., 1] = line[:, None, 1] + DASH + 0.240 * (far * far * (3 - 2 * far))[:, None] * ends * ends * (3 - 2 * ends)
     p[..., 2] = line[:, None, 0] + 0.055 * np.abs(x / 0.75) ** 2.6
     mesh.sheet(p - SEAT, kind, flip=True)
 
 
-STRIP = (-0.6455, 0.9435)                                # where the light strip runs: back, up
+STRIP = (-0.745, 1.0125)                                # where the light strip runs: back, up
 
 
 def cut(p, n, kind, out):
@@ -202,7 +202,7 @@ def door_strip(side, many=24):
         p = (f["at"] / 8000)[index].reshape(-1, 3, 3)
         p = p[(f["kind"][index].reshape(-1, 3)[:, 0] == KIND["trim"]) & (p[..., 0] * side > 0.55).all(1)]
     t = np.linspace(0, 1, many)
-    line = np.column_stack([0 * t, STRIP[1] + DASH + 0.165 * t ** 1.15, -0.600 + 0.50 * t])
+    line = np.column_stack([0 * t, STRIP[1] + DASH + 0.225 * t, -0.695 + 0.56 * t])
     a, ab, ac = p[:, 0], p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]
     size = ab[:, 1] * ac[:, 2] - ab[:, 2] * ac[:, 1]
     ok = np.abs(size) > 1e-9
@@ -233,6 +233,8 @@ def cabin():
     at = p + SEAT
     foot = np.repeat(((np.abs(at[:, 0]) < 0.80) & (at[:, 1] > 1.0)).reshape(-1, 3).all(1), 3)
     p, n, kind = cut(p, n, kind, np.where(foot, -0.90 - at[:, 2], -1.0))
+    ahead = np.repeat((p[:, 2] + SEAT[2] > -1.25).reshape(-1, 3).all(1), 3)     # nothing from in front of the windshield
+    p, n, kind = p[ahead], n[ahead], kind[ahead]
     m.add(p, n, np.arange(len(p)), kind)
     for side in (-1, 1):
         line = door_strip(side)
