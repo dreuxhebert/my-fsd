@@ -11,15 +11,6 @@
     {"city": "nyc", "scene": "nyc/cut_in", "seed": 8},
     {"city": "nyc", "scene": "nyc/night_drive", "seed": 9},
     {"city": "nyc", "scene": "nyc/stopped_bus", "seed": 10},
-    {"city": "sf", "scene": "sf/castro", "seed": 1},
-    {"city": "sf", "scene": "sf/lombard", "seed": 2},
-    {"city": "sf", "scene": "sf/painted_ladies", "seed": 3},
-    {"city": "sf", "scene": "sf/steep_hill", "seed": 4},
-    {"city": "sf", "scene": "sf/traffic_lights", "seed": 5},
-    {"city": "sf", "scene": "sf/person_crosses", "seed": 6},
-    {"city": "sf", "scene": "sf/taxi_brakes_hard", "seed": 7},
-    {"city": "sf", "scene": "sf/night_drive", "seed": 8},
-    {"city": "nyc", "start": "Perry Street", "metres": 280, "turns": [], "seed": 11},
-    {"city": "sf", "start": "Valencia Street", "metres": 280, "turns": [], "seed": 12}
+    {"city": "nyc", "start": "Perry Street", "metres": 280, "turns": [], "seed": 11}
   ]
 }

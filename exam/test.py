@@ -1,4 +1,4 @@
-"""The exam: the camera network drives a fixed set of jaywalk routes in NYC and SF.
+"""The exam: the camera network drives a fixed set of jaywalk routes in NYC.
 
 python -m exam.test            run the exam
 python -m exam.test --watch    open the FSD window while it drives

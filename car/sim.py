@@ -18,8 +18,6 @@ MIN_FREE = 50e9
 # Exam streets and scenes stay out of recording, so the exam is not a replay of training roads.
 HOLD_OUT = {
     "nyc": {"Perry Street", "Broadway", "8th Avenue", "7th Avenue", "West 12th Street", "6th Avenue", "Bleecker Street"},
-    "sf": {"Castro Street", "Steiner Street", "Filbert Street", "Geary Boulevard", "Haight Street",
-           "Valencia Street", "Columbus Avenue"},
 }
 
 NOT_STREETS = ("driveway", "pathway", "trail", "highway", "expressway", "parkway", "fdr", "bridge")
@@ -50,7 +48,7 @@ def starts(city_name):
 
 def random_drive(picker, city_name=None):
     """A varied NYC or SF drive: start, length, turns, traffic, hour and seed."""
-    city_name = city_name or picker.choice(["nyc", "sf"])
+    city_name = city_name or "nyc"
     street, spot = picker.choice(starts(city_name))
     # first turn has to be possible from this lane, and two turns need a longer route
     first = {"left": ["left", "straight"], "right": ["right", "straight"]}.get(spot["lane"], ["left", "right", "straight"])
@@ -62,7 +60,8 @@ def random_drive(picker, city_name=None):
         metres=picker.choice([[300, 400, 500], [400, 500, 600], [600, 700, 800]][len(turns)]), turns=turns,
         seed=picker.randrange(1, 10_000),
         cars=picker.choice([12, 20, 30, 45, 70]),
-        people=picker.choice([20, 40, 70, 110]),
+        people=picker.choice([5, 8, 12, 20]),
+        careless=0.03,
         hour=picker.choice([None, None, 8.5, 15.5, 21.0]),
         speed=picker.choice([0, 0, 4, 6]),
     )

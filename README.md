@@ -4,20 +4,14 @@ I built a self-driving system that looks through a Tesla-style camera rig and pr
 
 Built with a lot of AI help on the code. I set the direction, run every experiment, test it in the simulator, and decide what to fix next.
 
-## Demo
-
-Demo clips stay on my machine for now (`videos/` is gitignored).
-
-Until those exist, you can watch a live run with the commands in [How to run](#how-to-run).
-
 ## What this is
 
 Think of it as a small, inspectable version of a camera-in, path-out driving stack.
 
 1. **Rules already knows how to drive.** Jaywalk ships a privileged driver in `jaywalk/agents.py`. It follows the route, slows for corners, and stops for lights, cars and people. I do not train a coach on this branch.
-2. **Rules records the training data.** It drives many varied routes in NYC and SF with the seven-camera rig on and saves a snapshot five times a second. The labels are the lane ahead, how far the car travelled, the navigation command, and the gaps to a lead car and a red light.
+2. **Rules records the training data.** It drives many varied routes in NYC with the seven-camera rig on and saves a snapshot five times a second. The labels are the lane ahead, how far the car travelled, the navigation command, and the gaps to a lead car and a red light.
 3. **The camera network learns from those recordings.** This is the actual driver. Seven cameras plus a zoomed crop of the main camera make eight views. Those views, the car's speed, and a route command (follow the road, turn left, turn right, go straight) go into a ResNet-18 network. It predicts path points 0.5, 1, 1.5, and 2 seconds ahead. Steering and throttle come from that path. At drive time the network sees only cameras, speed and the route.
-4. **An exam grades it.** Twenty fixed jaywalk drives, mixed NYC and SF scenes, including night, hills, turns, a cut-in and a person crossing.
+4. **An exam grades it.** Eleven fixed jaywalk drives, all in NYC, including night, turns, a cut-in and a person crossing.
 
 The Tesla-style FSD screen is still here. `car.watch` shows the drive from the driver's seat or from behind the car, with a 3D view of the road, fed by jaywalk's lane and object data.
 
@@ -46,7 +40,7 @@ flowchart TB
   end
 
   Data --> Net
-  Ctrl --> Exam["Exam: 20 fixed jaywalk drives"]
+  Ctrl --> Exam["Exam: 11 fixed jaywalk drives"]
   Ctrl --> Watch["Watch window with the FSD screen"]
 ```
 
@@ -91,7 +85,7 @@ Tesla also has a narrow 35° windshield camera. I left it out: main and wide alr
 
 ## Roadmap
 
-1. Record Rules in NYC and SF, train the camera network, run the 20-drive exam.
+1. Record Rules in NYC, train the camera network, run the 11-drive exam.
 2. Run the correction loop: the network drives, Rules labels the recovery.
 3. Retake the same exam and compare.
 4. Add stop signs.
@@ -131,7 +125,7 @@ python -m coach.correct --hours 3
 python -m car.watch
 python -m car.watch --city sf --start "Valencia Street"
 
-# Exam: 20 fixed jaywalk drives
+# Exam: 11 fixed jaywalk drives
 python -m exam.test
 python -m exam.test --watch
 ```
