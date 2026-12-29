@@ -46,8 +46,8 @@ class Watch:
         pygame.init()
         self.window = pygame.display.set_mode((WIDE, HIGH))
         pygame.display.set_caption("My FSD")
+        self.cabin = Cabin()                             # before the screen: drawing it takes over the graphics card
         self.screen, self.mask = Screen((1140, 690)), rounded(CARD)
-        self.cabin = Cabin()
         self.first_person = True
         self.settings, self.lean, self.drawn = False, 0.0, time.perf_counter()
         self.next = False
@@ -102,7 +102,7 @@ class Watch:
         view = EYES if self.first_person else BEHIND
         picture = np.array(state.images[view["name"]], copy=True)
         if self.first_person:
-            self.cabin.draw(picture, panel, state.steering_angle / FULL_LOCK, lean)
+            self.cabin.draw(picture, panel, state.steering_angle / FULL_LOCK, lean, self.screen.settings.color)
         self.window.blit(pygame.image.frombuffer(picture.tobytes(), (WIDE, HIGH), "RGB"), (0, 0))
         if not self.first_person:
             card = pygame.transform.smoothscale(panel, CARD).convert_alpha()
